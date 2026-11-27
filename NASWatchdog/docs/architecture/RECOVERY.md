@@ -1,0 +1,41 @@
+# BUILD_002 recovery architecture
+
+Monitoring-only remains the default. The CLI writes the existing schema-version-1 status plus optional `recovery` and `docker_exec` objects. Existing identity, device, app and outage history fields remain. The top-level monitoring-only literal remains `MONITORING_ONLY` for compatibility. The recovery object uses `MONITOR_ONLY`, `AUTOMATIC_RECOVERY` and `MAINTENANCE`. It includes state, dry-run intent, blockers, last/next attempt (UTC Unix seconds), attempts, automatic recovery episodes, failed operations or failed verification, Immich restart attempts, last action/result, current backoff and pending operation. `history.recoveries` remains an observed monitoring metric. Recovery episodes include a successful guarded initial startup if the watchdog took a corrective action.
+
+The config's optional `recovery` section names the single Immich application and its required dependency container names. Automatic mode requires container `immich_server`, expected restart policy `no`, and explicit dependencies. It verifies the observed policy and bind mappings before startup. Docker health must be present and healthy on Immich and required dependency containers. A healthy Docker status is insufficient for storage. No network endpoint, original media or database is modified. Docker uses an explicitly configured local Unix socket and the daemon's reported API version. Remote CLI contexts and Windows named pipes are outside this recovery transport. The actual installed Pi daemon version and permissions remain live validation.
+
+## State transitions
+
+| State | Entry and permitted action | Exit |
+| --- | --- | --- |
+| MONITOR_ONLY / MAINTENANCE | Observe only. Maintenance is journaled and can also be enforced by configuration. | Explicit mode change, or a fresh sample after disabling maintenance |
+| STARTUP_WAIT | No verified host storage or required app dependencies are unready. Keep Immich stopped. | Fresh complete host, bind and dependency evidence |
+| FAILURE_PENDING | One or more matching storage/stale-bind failures below the configured threshold. | Healthy sample clears the streak. Confirmed failure permits scoped protection. |
+| PROTECTING_APPLICATION | Once confirmed, request a stop only for the inspected Immich container ID. | Daemon confirms stop, or outcome remains blocked |
+| WAITING_FOR_NAS | SMB unreachable. Observe indefinitely. | TCP reachability returns |
+| MOUNT_RECOVERY | SMB reachable, known mount is missing or inactive automount, and the systemd mount unit matches exact target/source/type. Submit that unit asynchronously. | Fresh mountinfo confirms the mount, a terminal failure is observed, or the job remains uncertain |
+| APPLICATION_STARTING | Host mount and references verified, bind configuration verified, dependency health ready, start limits satisfied. | Container running is observed or outcome is failed/uncertain |
+| VERIFYING_RECOVERY | Require fresh container-side file evidence and healthy Immich. A slow probe is pending, and unverified health does not count as success. | Full recovery or explicit blocker |
+| RECOVERY_COMPLETE / HEALTHY | All storage and health checks pass. Increment successful automatic recovery only for an episode with an attempted action. | New failure |
+| RETRY_BACKOFF | Hold actions while retry delay/cooldown or rate cap applies. Continue observations. | Deadline/window clears or evidence changes |
+| RECOVERY_BLOCKED | Unexpected filesystem/bind, reference missing/changed, policy mismatch, ambiguous mount/controller state or unknown command outcome. | Fresh proof resolves the blocker, or operator intervention for indefinite uncertainty |
+
+Temporary storage failures below threshold and reference deletion/checksum changes do not trigger restarts. The implemented stale-bind trigger is positive evidence of an unexpected effective filesystem inside the container while the host reference and declared bind are verified. A generic read failure, known exec quarantine or mount namespace failure with incomplete evidence does not by itself justify a restart.
+
+Local SQLite preserves operation intent before dispatch, counters, retry windows and mode. A process-level OS lease prevents overlapping runs per status path, and a separate lease serializes maintenance changes with corrective submissions. Use one canonical status/journal path for the installed service. Different journals are not coordinated. The default retry schedule is 60, 120, 240, then 300 seconds; the startup/restart cooldown is 120 seconds and at most three start attempts per rolling hour. Confirmed runtime storage failure defaults to two samples. Mounting uses only systemd's existing mount unit. No explicit unmount, Docker daemon restart, Pi reboot or unrelated service action exists.
+
+## Docker exec quarantine
+
+Each durable probe slot is keyed by actual Docker container ID and includes the daemon identity, exec ID, container start generation and scope of the reference check. The journal commits before exec start. A pending operation is inspected with bounded subprocess deadlines and 15–300 second retry delay when stalled. After known completion or confirmed removal on the same daemon, discard quarantined evidence and require a fresh successful read. A same-name replacement is a new identity. A lost start response with no trustworthy exit evidence stays blocked. The durable slot avoids creating a second probe while the first may still be in kernel CIFS I/O.
+
+Build 002 cannot interrupt a process in Linux uninterruptible I/O. Daemon identity changes, missing exit evidence, or systemd jobs with no conclusive terminal state can require an operator. A lost exec-create response may leave a daemon-side exec record, but the watchdog cannot start that unknown ID. Use an exact, canonical local socket and protect the private journal. [Docker Engine exec API](https://docs.docker.com/reference/api/engine/version/v1.40/) · [Moby exit-state implementation](https://github.com/moby/moby/blob/v24.0.9/daemon/inspect.go#L199-L230)
+
+## CLI and deployment preparation
+
+`--check-once` is read-only in any configured mode. `--run --dry-run` and `--check-once --dry-run` assess and report proposed actions without sending corrective commands. `--maintenance enable`, `--maintenance disable`, and `--maintenance status` persist and query the local marker. A configuration-level `maintenance: true` remains authoritative. A maintenance transition invalidates an in-flight sample, and a held corrective-action lease can make a concurrent maintenance request return exit 3. Retry after the active request settles. Enabling maintenance cannot reverse an operation already submitted.
+
+The service requires Linux, Python 3.11, local Docker Engine socket access, mountinfo, systemctl and systemd-escape. Immich needs sh, awk and dd. Mount submission requires scoped systemd permission, while Docker socket control is privileged. The prepared systemd service currently uses the root-equivalent local Docker and systemd access, a private state directory and restrictive umask. Verify a narrower policy on the Pi before activation. Source runs from the selected release under `/opt/nas-watchdog`, configuration lives in `/etc/nas-watchdog`, and state in `/var/lib/nas-watchdog`.
+
+The prepared installer checks Compose identity, records the original Immich restart policy, and updates only the exact Immich server container to policy `no`. It creates a one-service Compose override and stages a monitoring-only watchdog. Subsequent Compose operations must include the guarded override so manual recreation cannot restore the old policy. Dependencies and unrelated services retain their original policies. Installing the guard with monitoring-only still configured means Immich will stay stopped after a reboot until recovery is enabled or an operator performs a verified start. Plan that transition in a maintenance window.
+
+Rollback supports restoring the previous managed watchdog release/config and uninstalling the guard while restoring the recorded Immich policy. Configuration inside the original Compose file is preserved. State, status and release backups are retained for investigation. Scripts are prepared only; their apply/rollback branches have not run. Validate checks on the Pi must precede any authorized installation.

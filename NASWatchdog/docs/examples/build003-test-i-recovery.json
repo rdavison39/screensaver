@@ -1,0 +1,924 @@
+﻿{
+  "result": "PASS",
+  "observations": [
+    {
+      "event": "postboot_armed",
+      "time": "2026-11-27T21:23:57.740643+00:00",
+      "boot": "b6552d9d-327c-457c-85e4-da65b2530bc3",
+      "ssh": "2026-11-27T21:23:30.784290+00:00",
+      "hold_until": "2026-11-27T21:28:30.784290+00:00"
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:21:49Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "MOUNTED",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 2.428,
+      "exec": {
+        "created": 52,
+        "inspected": 52,
+        "verified": 52,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:24:06Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 4.316,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:25:09Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 2.566,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:26:10Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 0.766,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:27:11Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 0.799,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:28:11Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 0.821,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "ready_for_nas_power",
+      "time": "2026-11-27T21:28:37.732560+00:00",
+      "status": {
+        "component": "NASWatchdog",
+        "version": "0.3.0",
+        "build": "003",
+        "built_at": "2026-11-27T16:29:43Z",
+        "schema_version": 1,
+        "mode": "AUTOMATIC_RECOVERY",
+        "maintenance": false,
+        "overall_health": "NAS_UNREACHABLE",
+        "last_check": "2026-11-27T21:28:11Z",
+        "diagnostics": [
+          "CONTAINER_STOPPED",
+          "NAS_NOT_MOUNTED",
+          "NAS_UNREACHABLE"
+        ],
+        "devices": [
+          {
+            "id": "wd-nas",
+            "network": "NETWORK_UNREACHABLE",
+            "shares": [
+              {
+                "id": "originals",
+                "mount": "INACTIVE_AUTOMOUNT",
+                "host_readable": false,
+                "references": [
+                  {
+                    "id": "reference-original",
+                    "result": "SKIPPED_DEPENDENCY",
+                    "checksum": "NOT_CHECKED",
+                    "classification": "UNKNOWN"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "docker_available": true,
+        "applications": [
+          {
+            "id": "immich",
+            "state": "CONTAINER_STOPPED",
+            "health": "unhealthy",
+            "restart_policy": "no",
+            "restart_policy_matches": true,
+            "references": [
+              {
+                "share": "originals",
+                "reference": "reference-original",
+                "bind": "MATCHED",
+                "accessibility": "SKIPPED_DEPENDENCY"
+              }
+            ],
+            "issues": [
+              "CONTAINER_STOPPED"
+            ]
+          }
+        ],
+        "history": {
+          "last_attempted": "2026-11-27T21:28:11Z",
+          "last_success": "2026-11-27T21:18:41Z",
+          "first_failure": "2026-11-27T21:19:43Z",
+          "consecutive_failures": 8,
+          "confirmed": true,
+          "last_recovery": "2026-11-27T21:06:30Z",
+          "outages": 4,
+          "recoveries": 3,
+          "classification": "NAS_UNREACHABLE",
+          "outage_seconds": 508
+        },
+        "recovery": {
+          "state": "WAITING_FOR_NAS",
+          "mode": "AUTOMATIC_RECOVERY",
+          "dry_run": false,
+          "blockers": [
+            "smb_unreachable"
+          ],
+          "proposed_action": null,
+          "last_attempt": 1795814446.5259109,
+          "next_attempt": 1795814506.5259109,
+          "attempts": 6,
+          "automatic_recoveries": 3,
+          "failed_recoveries": 0,
+          "immich_restarts": 1,
+          "last_action": "STOP_IMMICH",
+          "last_result": "CONFIRMED",
+          "retry_backoff_seconds": 60,
+          "pending_operation": null
+        },
+        "docker_exec": {
+          "created": 0,
+          "inspected": 0,
+          "verified": 0,
+          "pending": 0,
+          "uncertain_or_stalled": 0
+        },
+        "cycle_duration_seconds": 0.821
+      },
+      "service_identities": [
+        [
+          "ActiveState=active\nActiveEnterTimestampMonotonic=72600675",
+          "ActiveState=active\nActiveEnterTimestampMonotonic=24520340",
+          "ActiveState=active\nActiveEnterTimestampMonotonic=15099248",
+          "ActiveState=active\nActiveEnterTimestampMonotonic=22237687"
+        ],
+        "2f249664adfc98d06afcbee0cf0bd96ecb9412ebcbde6a8413b55ae66318bd01 2026-11-27T21:23:57.723352441Z true healthy\n592b94abd50123910fd52fe89cbde584044f58c767a27a7fbfdd83a5f0be4a30 2026-11-27T21:23:58.554195111Z true starting\nb638b8b8f5e0b8b72b583c18c8b01f911da9861ea210e0b0fb7b5863b63ad0bf 2026-11-27T21:23:57.816227029Z true healthy"
+      ]
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:29:12Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 0.866,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:30:13Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 0.752,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:31:14Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 0.838,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:32:15Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 0.783,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:33:15Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 0.769,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:34:16Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 0.796,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:35:17Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 0.782,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:36:18Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 0.796,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:37:19Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 0.792,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:38:19Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 0.795,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:39:20Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 0.794,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:40:21Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 0.818,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:41:22Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "WAITING_FOR_NAS",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 6,
+      "pending": null,
+      "cycle_seconds": 0.799,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "nas_smb_return",
+      "time": "2026-11-27T21:42:19.856640+00:00"
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:42:22Z",
+      "health": "NAS_NOT_MOUNTED",
+      "state": "MOUNT_RECOVERY",
+      "mount": "INACTIVE_AUTOMOUNT",
+      "host_readable": false,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 7,
+      "pending": "MOUNT_SHARE",
+      "cycle_seconds": 0.504,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:43:23Z",
+      "health": "CONTAINER_STOPPED",
+      "state": "RETRY_BACKOFF",
+      "mount": "MOUNTED",
+      "host_readable": true,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 7,
+      "pending": "MOUNT_SHARE",
+      "cycle_seconds": 0.533,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:44:23Z",
+      "health": "CONTAINER_STOPPED",
+      "state": "APPLICATION_STARTING",
+      "mount": "MOUNTED",
+      "host_readable": true,
+      "application": "CONTAINER_STOPPED",
+      "container_access": "SKIPPED_DEPENDENCY",
+      "attempts": 8,
+      "pending": "START_IMMICH",
+      "cycle_seconds": 2.263,
+      "exec": {
+        "created": 0,
+        "inspected": 0,
+        "verified": 0,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:45:26Z",
+      "health": "HEALTHY",
+      "state": "RETRY_BACKOFF",
+      "mount": "MOUNTED",
+      "host_readable": true,
+      "application": "OK",
+      "container_access": "READABLE",
+      "attempts": 8,
+      "pending": "START_IMMICH",
+      "cycle_seconds": 0.786,
+      "exec": {
+        "created": 1,
+        "inspected": 1,
+        "verified": 1,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:46:27Z",
+      "health": "HEALTHY",
+      "state": "RETRY_BACKOFF",
+      "mount": "MOUNTED",
+      "host_readable": true,
+      "application": "OK",
+      "container_access": "READABLE",
+      "attempts": 8,
+      "pending": "START_IMMICH",
+      "cycle_seconds": 0.708,
+      "exec": {
+        "created": 2,
+        "inspected": 2,
+        "verified": 2,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:47:27Z",
+      "health": "HEALTHY",
+      "state": "RETRY_BACKOFF",
+      "mount": "MOUNTED",
+      "host_readable": true,
+      "application": "OK",
+      "container_access": "READABLE",
+      "attempts": 8,
+      "pending": "START_IMMICH",
+      "cycle_seconds": 0.718,
+      "exec": {
+        "created": 3,
+        "inspected": 3,
+        "verified": 3,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:48:28Z",
+      "health": "HEALTHY",
+      "state": "RECOVERY_COMPLETE",
+      "mount": "MOUNTED",
+      "host_readable": true,
+      "application": "OK",
+      "container_access": "READABLE",
+      "attempts": 8,
+      "pending": null,
+      "cycle_seconds": 0.949,
+      "exec": {
+        "created": 4,
+        "inspected": 4,
+        "verified": 4,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:49:29Z",
+      "health": "HEALTHY",
+      "state": "HEALTHY",
+      "mount": "MOUNTED",
+      "host_readable": true,
+      "application": "OK",
+      "container_access": "READABLE",
+      "attempts": 8,
+      "pending": null,
+      "cycle_seconds": 0.725,
+      "exec": {
+        "created": 5,
+        "inspected": 5,
+        "verified": 5,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:50:30Z",
+      "health": "HEALTHY",
+      "state": "HEALTHY",
+      "mount": "MOUNTED",
+      "host_readable": true,
+      "application": "OK",
+      "container_access": "READABLE",
+      "attempts": 8,
+      "pending": null,
+      "cycle_seconds": 0.711,
+      "exec": {
+        "created": 6,
+        "inspected": 6,
+        "verified": 6,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:51:31Z",
+      "health": "HEALTHY",
+      "state": "HEALTHY",
+      "mount": "MOUNTED",
+      "host_readable": true,
+      "application": "OK",
+      "container_access": "READABLE",
+      "attempts": 8,
+      "pending": null,
+      "cycle_seconds": 0.71,
+      "exec": {
+        "created": 7,
+        "inspected": 7,
+        "verified": 7,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:52:31Z",
+      "health": "HEALTHY",
+      "state": "HEALTHY",
+      "mount": "MOUNTED",
+      "host_readable": true,
+      "application": "OK",
+      "container_access": "READABLE",
+      "attempts": 8,
+      "pending": null,
+      "cycle_seconds": 0.693,
+      "exec": {
+        "created": 8,
+        "inspected": 8,
+        "verified": 8,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      }
+    },
+    {
+      "event": "FAIL",
+      "reason": "Dependency or unrelated service restarted after NAS restoration"
+    }
+  ],
+  "journal": [
+    {
+      "time": "2026-11-27T21:24:02Z",
+      "level": "INFO",
+      "event": "startup",
+      "component": "NASWatchdog",
+      "version": "0.3.0",
+      "build": "003",
+      "built_at": "2026-11-27T16:29:43Z",
+      "mode": "AUTOMATIC_RECOVERY"
+    },
+    {
+      "time": "2026-11-27T21:42:22Z",
+      "level": "INFO",
+      "event": "corrective_action",
+      "action": "MOUNT_SHARE",
+      "result": "INTENT"
+    },
+    {
+      "time": "2026-11-27T21:42:22Z",
+      "level": "INFO",
+      "event": "corrective_action",
+      "action": "MOUNT_SHARE",
+      "result": "SUBMITTED"
+    },
+    {
+      "time": "2026-11-27T21:42:22Z",
+      "level": "INFO",
+      "event": "recovery_state",
+      "state": "MOUNT_RECOVERY",
+      "blocker": null,
+      "proposed": null
+    },
+    {
+      "time": "2026-11-27T21:43:23Z",
+      "level": "INFO",
+      "event": "recovery_state",
+      "state": "RETRY_BACKOFF",
+      "blocker": "operation_pending",
+      "proposed": null
+    },
+    {
+      "time": "2026-11-27T21:44:23Z",
+      "level": "INFO",
+      "event": "corrective_action",
+      "action": "MOUNT_SHARE",
+      "result": "CONFIRMED"
+    },
+    {
+      "time": "2026-11-27T21:44:24Z",
+      "level": "INFO",
+      "event": "corrective_action",
+      "action": "START_IMMICH",
+      "result": "INTENT"
+    },
+    {
+      "time": "2026-11-27T21:44:25Z",
+      "level": "INFO",
+      "event": "corrective_action",
+      "action": "START_IMMICH",
+      "result": "SUBMITTED"
+    },
+    {
+      "time": "2026-11-27T21:44:25Z",
+      "level": "INFO",
+      "event": "recovery_state",
+      "state": "APPLICATION_STARTING",
+      "blocker": null,
+      "proposed": null
+    },
+    {
+      "time": "2026-11-27T21:45:26Z",
+      "level": "INFO",
+      "event": "recovery_state",
+      "state": "RETRY_BACKOFF",
+      "blocker": "operation_pending",
+      "proposed": null
+    },
+    {
+      "time": "2026-11-27T21:48:28Z",
+      "level": "INFO",
+      "event": "corrective_action",
+      "action": "START_IMMICH",
+      "result": "CONFIRMED"
+    },
+    {
+      "time": "2026-11-27T21:48:28Z",
+      "level": "INFO",
+      "event": "recovery_state",
+      "state": "RECOVERY_COMPLETE",
+      "blocker": null,
+      "proposed": null
+    },
+    {
+      "time": "2026-11-27T21:49:29Z",
+      "level": "INFO",
+      "event": "recovery_state",
+      "state": "HEALTHY",
+      "blocker": null,
+      "proposed": null
+    }
+  ],
+  "finalStatus": {
+    "component": "NASWatchdog",
+    "version": "0.3.0",
+    "build": "003",
+    "built_at": "2026-11-27T16:29:43Z",
+    "schema_version": 1,
+    "mode": "AUTOMATIC_RECOVERY",
+    "maintenance": false,
+    "overall_health": "HEALTHY",
+    "last_check": "2026-11-27T21:52:31Z",
+    "diagnostics": [],
+    "devices": [
+      {
+        "id": "wd-nas",
+        "network": "CONNECTED",
+        "shares": [
+          {
+            "id": "originals",
+            "mount": "MOUNTED",
+            "host_readable": true,
+            "references": [
+              {
+                "id": "reference-original",
+                "result": "READABLE",
+                "classification": "OK",
+                "checksum": "VERIFIED"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "docker_available": true,
+    "applications": [
+      {
+        "id": "immich",
+        "state": "OK",
+        "health": "healthy",
+        "restart_policy": "no",
+        "restart_policy_matches": true,
+        "references": [
+          {
+            "share": "originals",
+            "reference": "reference-original",
+            "bind": "MATCHED",
+            "accessibility": "READABLE"
+          }
+        ],
+        "issues": []
+      }
+    ],
+    "history": {
+      "last_attempted": "2026-11-27T21:52:31Z",
+      "last_success": "2026-11-27T21:52:31Z",
+      "first_failure": null,
+      "consecutive_failures": 0,
+      "confirmed": false,
+      "last_recovery": "2026-11-27T21:45:26Z",
+      "outages": 4,
+      "recoveries": 4,
+      "classification": "HEALTHY",
+      "outage_seconds": 0
+    },
+    "recovery": {
+      "state": "HEALTHY",
+      "mode": "AUTOMATIC_RECOVERY",
+      "dry_run": false,
+      "blockers": [],
+      "proposed_action": null,
+      "last_attempt": 1795815863.8677602,
+      "next_attempt": null,
+      "attempts": 8,
+      "automatic_recoveries": 4,
+      "failed_recoveries": 0,
+      "immich_restarts": 2,
+      "last_action": "START_IMMICH",
+      "last_result": "CONFIRMED",
+      "retry_backoff_seconds": 0,
+      "pending_operation": null
+    },
+    "docker_exec": {
+      "created": 8,
+      "inspected": 8,
+      "verified": 8,
+      "pending": 0,
+      "uncertain_or_stalled": 0
+    },
+    "cycle_duration_seconds": 0.693
+  },
+  "checksumsMatch": true,
+  "dependencyAndServiceStartsUnchanged": true,
+  "observerFalseAlarm": "PostgreSQL completed its health startup without changing container ID or start time"
+}

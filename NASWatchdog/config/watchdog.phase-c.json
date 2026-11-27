@@ -1,0 +1,43 @@
+{
+  "status_path": "/var/lib/nas-watchdog/status.json",
+  "monitoring_only": true,
+  "devices": [
+    {
+      "id": "wd-nas",
+      "host": "192.0.2.62",
+      "shares": [
+        {
+          "id": "originals",
+          "source": "//192.0.2.62/RonsMaster",
+          "mount": "/mnt/ronsmaster",
+          "references": [
+            {
+              "id": "reference-original",
+              "path": "example/reference-original.JPG",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "applications": [
+    {
+      "id": "immich",
+      "container": "immich_server",
+      "shares": [
+        "originals"
+      ],
+      "restart_policy": "always"
+    }
+  ],
+  "recovery": {
+    "mode": "MONITOR_ONLY",
+    "application": "immich",
+    "dependencies": [
+      "immich_postgres",
+      "immich_redis",
+      "immich_machine_learning"
+    ]
+  }
+}

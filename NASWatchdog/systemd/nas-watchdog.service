@@ -1,0 +1,19 @@
+[Unit]
+Description=NASWatchdog and guarded Immich server startup
+After=network.target docker.service
+
+[Service]
+Type=simple
+Environment=PYTHONPATH=/opt/nas-watchdog/current/src
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -m nas_watchdog --config /etc/nas-watchdog/watchdog.json --run
+StateDirectory=nas-watchdog
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,66 @@
+{
+  "component": "NASWatchdog",
+  "version": "0.1.0",
+  "build": "001",
+  "built_at": "2026-11-27T15:24:39Z",
+  "schema_version": 1,
+  "mode": "MONITORING_ONLY",
+  "maintenance": false,
+  "overall_health": "NAS_UNREACHABLE",
+  "last_check": "2026-11-27T15:25:00Z",
+  "diagnostics": [
+    "NAS_UNREACHABLE"
+  ],
+  "devices": [
+    {
+      "id": "nas",
+      "network": "CONNECTION_TIMEOUT",
+      "shares": [
+        {
+          "id": "photos",
+          "mount": "MOUNTED",
+          "host_readable": false,
+          "references": [
+            {
+              "id": "known-photo",
+              "result": "SKIPPED_DEPENDENCY",
+              "checksum": "NOT_CHECKED",
+              "classification": "UNKNOWN"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "docker_available": true,
+  "applications": [
+    {
+      "id": "immich",
+      "state": "OK",
+      "health": "healthy",
+      "restart_policy": "always",
+      "restart_policy_matches": true,
+      "references": [
+        {
+          "share": "photos",
+          "reference": "known-photo",
+          "bind": "MATCHED",
+          "accessibility": "SKIPPED_DEPENDENCY"
+        }
+      ],
+      "issues": []
+    }
+  ],
+  "history": {
+    "last_attempted": "2026-11-27T15:25:00Z",
+    "last_success": null,
+    "first_failure": "2026-11-27T15:25:00Z",
+    "consecutive_failures": 1,
+    "confirmed": false,
+    "last_recovery": null,
+    "outages": 0,
+    "recoveries": 0,
+    "classification": "NAS_UNREACHABLE",
+    "outage_seconds": 0
+  }
+}

@@ -1,0 +1,3 @@
+# NASWatchdog development rules
+
+Follow the repository root AGENTS.md. Keep NASWatchdog changes in this directory and keep its build and version independent. Record numbered requirements and test every build. Protect photographs, credentials and unrelated services. Require authorization before production deployment, Git commits, pushes or subsequent builds. Never automatically reboot the Pi, force or lazily unmount storage, or restart the Docker daemon as recovery. Build 001 permits observation only. Build 002 permits local recovery implementation and deployment preparation. Do not run deployment or rollback scripts on production in Build 002.

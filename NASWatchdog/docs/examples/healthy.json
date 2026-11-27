@@ -1,0 +1,64 @@
+{
+  "component": "NASWatchdog",
+  "version": "0.1.0",
+  "build": "001",
+  "built_at": "2026-11-27T15:24:39Z",
+  "schema_version": 1,
+  "mode": "MONITORING_ONLY",
+  "maintenance": false,
+  "overall_health": "HEALTHY",
+  "last_check": "2026-11-27T15:25:00Z",
+  "diagnostics": [],
+  "devices": [
+    {
+      "id": "nas",
+      "network": "CONNECTED",
+      "shares": [
+        {
+          "id": "photos",
+          "mount": "MOUNTED",
+          "host_readable": true,
+          "references": [
+            {
+              "id": "known-photo",
+              "result": "VERIFIED",
+              "classification": "OK",
+              "checksum": "VERIFIED"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "docker_available": true,
+  "applications": [
+    {
+      "id": "immich",
+      "state": "OK",
+      "health": "healthy",
+      "restart_policy": "always",
+      "restart_policy_matches": true,
+      "references": [
+        {
+          "share": "photos",
+          "reference": "known-photo",
+          "bind": "MATCHED",
+          "accessibility": "READABLE"
+        }
+      ],
+      "issues": []
+    }
+  ],
+  "history": {
+    "last_attempted": "2026-11-27T15:25:00Z",
+    "last_success": "2026-11-27T15:25:00Z",
+    "first_failure": null,
+    "consecutive_failures": 0,
+    "confirmed": false,
+    "last_recovery": null,
+    "outages": 0,
+    "recoveries": 0,
+    "classification": "HEALTHY",
+    "outage_seconds": 0
+  }
+}

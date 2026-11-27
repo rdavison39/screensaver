@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nas-watchdog"
+dynamic = ["version"]
+requires-python = ">=3.11"
+description = "Monitoring-only NAS and container accessibility watchdog"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.dynamic]
+version = {attr = "nas_watchdog.__version__"}
+
+[tool.setuptools.package-data]
+nas_watchdog = ["VERSION"]

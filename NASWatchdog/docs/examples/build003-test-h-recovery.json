@@ -1,0 +1,335 @@
+﻿{
+  "result": "PASS",
+  "observations": [
+    {
+      "event": "nas_smb_down",
+      "time": "2026-11-27T21:02:43.030382+00:00"
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:03:27Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "FAILURE_PENDING",
+      "network": "CONNECTION_TIMEOUT",
+      "mount": "MOUNTED",
+      "host_readable": false,
+      "application": "OK",
+      "access": "SKIPPED_DEPENDENCY",
+      "attempts": 3,
+      "pending": null,
+      "exec": {
+        "created": 39,
+        "inspected": 39,
+        "verified": 39,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      },
+      "duration": 5.305,
+      "next_attempt": null,
+      "last_action": "START_IMMICH",
+      "last_result": "CONFIRMED"
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:04:27Z",
+      "health": "NAS_UNREACHABLE",
+      "state": "PROTECTING_APPLICATION",
+      "network": "CONNECTION_REFUSED",
+      "mount": "MOUNTED",
+      "host_readable": false,
+      "application": "OK",
+      "access": "SKIPPED_DEPENDENCY",
+      "attempts": 4,
+      "pending": "STOP_IMMICH",
+      "exec": {
+        "created": 39,
+        "inspected": 39,
+        "verified": 39,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      },
+      "duration": 1.131,
+      "next_attempt": 1795813527.5868301,
+      "last_action": "STOP_IMMICH",
+      "last_result": "SUBMITTED"
+    },
+    {
+      "event": "nas_smb_return",
+      "time": "2026-11-27T21:04:45.410534+00:00"
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:05:29Z",
+      "health": "CONTAINER_STOPPED",
+      "state": "APPLICATION_STARTING",
+      "network": "CONNECTED",
+      "mount": "MOUNTED",
+      "host_readable": true,
+      "application": "CONTAINER_STOPPED",
+      "access": "SKIPPED_DEPENDENCY",
+      "attempts": 5,
+      "pending": "START_IMMICH",
+      "exec": {
+        "created": 39,
+        "inspected": 39,
+        "verified": 39,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      },
+      "duration": 1.728,
+      "next_attempt": 1795813649.041629,
+      "last_action": "START_IMMICH",
+      "last_result": "SUBMITTED"
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:06:30Z",
+      "health": "HEALTHY",
+      "state": "RETRY_BACKOFF",
+      "network": "CONNECTED",
+      "mount": "MOUNTED",
+      "host_readable": true,
+      "application": "OK",
+      "access": "READABLE",
+      "attempts": 5,
+      "pending": "START_IMMICH",
+      "exec": {
+        "created": 40,
+        "inspected": 40,
+        "verified": 40,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      },
+      "duration": 0.849,
+      "next_attempt": 1795813649.041629,
+      "last_action": "START_IMMICH",
+      "last_result": "SUBMITTED"
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:07:32Z",
+      "health": "HEALTHY",
+      "state": "RECOVERY_COMPLETE",
+      "network": "CONNECTED",
+      "mount": "MOUNTED",
+      "host_readable": true,
+      "application": "OK",
+      "access": "READABLE",
+      "attempts": 5,
+      "pending": null,
+      "exec": {
+        "created": 41,
+        "inspected": 41,
+        "verified": 41,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      },
+      "duration": 1.463,
+      "next_attempt": null,
+      "last_action": "START_IMMICH",
+      "last_result": "CONFIRMED"
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:08:33Z",
+      "health": "HEALTHY",
+      "state": "HEALTHY",
+      "network": "CONNECTED",
+      "mount": "MOUNTED",
+      "host_readable": true,
+      "application": "OK",
+      "access": "READABLE",
+      "attempts": 5,
+      "pending": null,
+      "exec": {
+        "created": 42,
+        "inspected": 42,
+        "verified": 42,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      },
+      "duration": 0.803,
+      "next_attempt": null,
+      "last_action": "START_IMMICH",
+      "last_result": "CONFIRMED"
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:09:34Z",
+      "health": "HEALTHY",
+      "state": "HEALTHY",
+      "network": "CONNECTED",
+      "mount": "MOUNTED",
+      "host_readable": true,
+      "application": "OK",
+      "access": "READABLE",
+      "attempts": 5,
+      "pending": null,
+      "exec": {
+        "created": 43,
+        "inspected": 43,
+        "verified": 43,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      },
+      "duration": 0.761,
+      "next_attempt": null,
+      "last_action": "START_IMMICH",
+      "last_result": "CONFIRMED"
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:10:35Z",
+      "health": "HEALTHY",
+      "state": "HEALTHY",
+      "network": "CONNECTED",
+      "mount": "MOUNTED",
+      "host_readable": true,
+      "application": "OK",
+      "access": "READABLE",
+      "attempts": 5,
+      "pending": null,
+      "exec": {
+        "created": 44,
+        "inspected": 44,
+        "verified": 44,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      },
+      "duration": 0.912,
+      "next_attempt": null,
+      "last_action": "START_IMMICH",
+      "last_result": "CONFIRMED"
+    },
+    {
+      "event": "cycle",
+      "time": "2026-11-27T21:11:35Z",
+      "health": "HEALTHY",
+      "state": "HEALTHY",
+      "network": "CONNECTED",
+      "mount": "MOUNTED",
+      "host_readable": true,
+      "application": "OK",
+      "access": "READABLE",
+      "attempts": 5,
+      "pending": null,
+      "exec": {
+        "created": 45,
+        "inspected": 45,
+        "verified": 45,
+        "pending": 0,
+        "uncertain_or_stalled": 0
+      },
+      "duration": 0.73,
+      "next_attempt": null,
+      "last_action": "START_IMMICH",
+      "last_result": "CONFIRMED"
+    },
+    {
+      "event": "FAIL",
+      "reason": "journalctl returned 1"
+    }
+  ],
+  "journal": [
+    {
+      "time": "2026-11-27T21:03:27Z",
+      "level": "INFO",
+      "event": "recovery_state",
+      "state": "FAILURE_PENDING",
+      "blocker": "storage",
+      "proposed": null
+    },
+    {
+      "time": "2026-11-27T21:04:27Z",
+      "level": "INFO",
+      "event": "corrective_action",
+      "action": "STOP_IMMICH",
+      "result": "INTENT"
+    },
+    {
+      "time": "2026-11-27T21:04:28Z",
+      "level": "INFO",
+      "event": "corrective_action",
+      "action": "STOP_IMMICH",
+      "result": "SUBMITTED"
+    },
+    {
+      "time": "2026-11-27T21:04:28Z",
+      "level": "INFO",
+      "event": "recovery_state",
+      "state": "PROTECTING_APPLICATION",
+      "blocker": null,
+      "proposed": null
+    },
+    {
+      "time": "2026-11-27T21:05:29Z",
+      "level": "INFO",
+      "event": "corrective_action",
+      "action": "STOP_IMMICH",
+      "result": "CONFIRMED"
+    },
+    {
+      "time": "2026-11-27T21:05:29Z",
+      "level": "INFO",
+      "event": "corrective_action",
+      "action": "START_IMMICH",
+      "result": "INTENT"
+    },
+    {
+      "time": "2026-11-27T21:05:30Z",
+      "level": "INFO",
+      "event": "corrective_action",
+      "action": "START_IMMICH",
+      "result": "SUBMITTED"
+    },
+    {
+      "time": "2026-11-27T21:05:30Z",
+      "level": "INFO",
+      "event": "recovery_state",
+      "state": "APPLICATION_STARTING",
+      "blocker": null,
+      "proposed": null
+    },
+    {
+      "time": "2026-11-27T21:06:31Z",
+      "level": "INFO",
+      "event": "recovery_state",
+      "state": "RETRY_BACKOFF",
+      "blocker": "operation_pending",
+      "proposed": null
+    },
+    {
+      "time": "2026-11-27T21:07:32Z",
+      "level": "INFO",
+      "event": "corrective_action",
+      "action": "START_IMMICH",
+      "result": "CONFIRMED"
+    },
+    {
+      "time": "2026-11-27T21:07:32Z",
+      "level": "INFO",
+      "event": "recovery_state",
+      "state": "RECOVERY_COMPLETE",
+      "blocker": null,
+      "proposed": null
+    },
+    {
+      "time": "2026-11-27T21:08:33Z",
+      "level": "INFO",
+      "event": "recovery_state",
+      "state": "HEALTHY",
+      "blocker": null,
+      "proposed": null
+    }
+  ],
+  "finalCounters": {
+    "attempts": 5,
+    "automaticRecoveries": 3,
+    "failedRecoveries": 0,
+    "pendingDockerExec": 0,
+    "pendingCorrectiveActions": 0
+  },
+  "hostContainerChecksumMatch": true,
+  "unrelatedServiceIdentitiesUnchanged": true,
+  "piBootId": "e16f2b9a-ec7b-4fde-b715-e40177033d7e"
+}

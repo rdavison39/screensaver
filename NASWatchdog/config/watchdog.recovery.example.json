@@ -1,0 +1,37 @@
+{
+  "status_path": "/var/lib/nas-watchdog/status.json",
+  "interval": 60,
+  "confirmation": 2,
+  "network_timeout": 5,
+  "filesystem_timeout": 10,
+  "docker_timeout": 15,
+  "checksum_interval": 3600,
+  "maintenance": false,
+  "recovery": {
+    "mode": "MONITOR_ONLY",
+    "application": "immich",
+    "dependencies": ["immich_postgres", "immich_redis", "immich_machine_learning"],
+    "socket": "/var/run/docker.sock",
+    "initial_retry": 60,
+    "max_retry": 300,
+    "restart_cooldown": 120,
+    "restart_window": 3600,
+    "restart_limit": 3
+  },
+  "devices": [{
+    "id": "nas",
+    "host": "192.0.2.10",
+    "shares": [{
+      "id": "photos",
+      "source": "//192.0.2.10/Photos",
+      "mount": "/mnt/photos",
+      "references": [{"id": "reference", "path": "reference.jpg"}]
+    }]
+  }],
+  "applications": [{
+    "id": "immich",
+    "container": "immich_server",
+    "shares": ["photos"],
+    "restart_policy": "no"
+  }]
+}

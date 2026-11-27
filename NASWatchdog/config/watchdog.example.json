@@ -1,0 +1,32 @@
+{
+  "monitoring_only": true,
+  "maintenance": false,
+  "interval": 60,
+  "network_timeout": 5,
+  "filesystem_timeout": 10,
+  "docker_timeout": 15,
+  "confirmation": 2,
+  "checksum_interval": 3600,
+  "status_path": "../status.json",
+  "logging": {"level": "INFO"},
+  "devices": [{
+    "id": "primary-nas",
+    "host": "192.0.2.10",
+    "port": 445,
+    "shares": [{
+      "id": "photo-share",
+      "source": "//192.0.2.10/Photos",
+      "mount": "/mnt/photo-share",
+      "filesystem": "cifs",
+      "references": [{"id": "reference", "path": "reference.jpg"}]
+    }]
+  }],
+  "applications": [{
+    "id": "immich",
+    "container": "immich_server",
+    "shares": ["photo-share"],
+    "read_only": true,
+    "propagation": "rprivate",
+    "restart_policy": "always"
+  }]
+}
