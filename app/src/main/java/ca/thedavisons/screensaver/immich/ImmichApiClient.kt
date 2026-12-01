@@ -36,13 +36,14 @@ data class ImmichAlbumsResult(
 )
 
 class ImmichApiClient(
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 ) {
+    private val client = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
     private val discoveryClient by lazy {
-        client.newBuilder().followRedirects(false).callTimeout(45, TimeUnit.SECONDS).build()
+        this.client.newBuilder().callTimeout(45, TimeUnit.SECONDS).build()
     }
 
     internal suspend fun requestDiscovery(
@@ -51,6 +52,7 @@ class ImmichApiClient(
         body: JSONObject?
     ): JSONObject {
         val url = config.serverUrl.trimEnd('/').toHttpUrlOrNull()?.newBuilder()
+            ?.takeIf { it.build().let { base -> base.username.isEmpty() && base.password.isEmpty() && base.query == null && base.fragment == null } }
             ?.addPathSegment("api") ?: throw DiscoveryFailure("invalid_server")
         path.forEach { url.addPathSegment(it) }
         val request = Request.Builder().url(url.build())
@@ -92,6 +94,9 @@ class ImmichApiClient(
 
     private fun baseCandidates(serverUrl: String): List<String> {
         val direct = serverUrl.trimEnd('/')
+        val parsedUrl = direct.toHttpUrlOrNull() ?: return emptyList()
+        if (parsedUrl.username.isNotEmpty() || parsedUrl.password.isNotEmpty() ||
+            parsedUrl.query != null || parsedUrl.fragment != null) return emptyList()
         val origin = runCatching {
             val parsed = java.net.URI(direct)
             if (parsed.host.isNullOrBlank()) {
@@ -143,24 +148,30 @@ class ImmichApiClient(
         var saw404 = false
         var sawServerResponse = false
         var sawHtml = false
+        var authRejected = false
+        val candidates = baseCandidates(config.serverUrl)
+        if (candidates.isEmpty()) return@withContext ImmichPingResult(false, "Invalid server URL")
 
-        for (baseUrl in baseCandidates(config.serverUrl)) {
+        for (baseUrl in candidates) {
             val endpoints = listOf(
                 "$baseUrl/api/users/me",
                 "$baseUrl/api/albums",
-                "$baseUrl/api/server-info",
-                "$baseUrl/api/server-info/ping"
+                "$baseUrl/api/search/metadata"
             )
 
             for (url in endpoints) {
-                val request = buildGetRequest(url = url, apiKey = config.apiKey)
+                val get = buildGetRequest(url = url, apiKey = config.apiKey)
                     ?: return@withContext ImmichPingResult(false, "Invalid server URL")
+                val request = if (url.endsWith("/api/search/metadata")) get.newBuilder()
+                    .post("""{"type":"IMAGE","page":1,"size":1}""".toRequestBody("application/json".toMediaType()))
+                    .build() else get
 
                 val result = runCatching {
                     client.newCall(request).execute().use { response ->
                         val body = response.body?.string().orEmpty()
                         when {
-                            response.isSuccessful && !isHtmlResponse(response.header("content-type"), body) -> {
+                            response.isSuccessful && body.trimStart().firstOrNull() in listOf('{', '[') &&
+                                !isHtmlResponse(response.header("content-type"), body) -> {
                                 ImmichPingResult(true, "Connected", resolvedServerUrl = baseUrl)
                             }
                             response.isSuccessful -> {
@@ -170,13 +181,15 @@ class ImmichApiClient(
                             }
                             response.code == 401 || response.code == 403 -> {
                                 sawServerResponse = true
-                                ImmichPingResult(false, "Server reachable, but API key is invalid or revoked")
+                                authRejected = true
+                                null
                             }
                             response.code == 404 -> {
                                 sawServerResponse = true
                                 saw404 = true
                                 null
                             }
+                            authRejected && response.code == 400 -> null
                             else -> {
                                 sawServerResponse = true
                                 ImmichPingResult(
@@ -195,8 +208,8 @@ class ImmichApiClient(
                             is UnknownHostException -> "Host not found. Check IP/hostname"
                             is ConnectException -> "Cannot connect to server/port"
                             is SocketTimeoutException -> "Connection timed out"
-                            is SSLException -> "TLS/SSL error. Check https certificate or use http"
-                            else -> "Connection error: ${error.message ?: "unknown"}"
+                            is SSLException -> "TLS connection failed. Check the server certificate"
+                            else -> "Unable to connect to Immich"
                         }
                     )
                 }
@@ -207,6 +220,9 @@ class ImmichApiClient(
             }
         }
 
+        if (authRejected) {
+            return@withContext ImmichPingResult(false, "Immich rejected the API key or its permissions")
+        }
         if (saw404) {
             return@withContext ImmichPingResult(
                 false,
@@ -324,10 +340,10 @@ class ImmichApiClient(
                 }
             }
 
-            val resolved = result.getOrElse { error ->
+            val resolved = result.getOrElse {
                 return@withContext ImmichAlbumsResult(
                     emptyList(),
-                    "Failed to load albums: ${error.message ?: "unknown error"}"
+                    "Unable to load Immich albums"
                 )
             }
 

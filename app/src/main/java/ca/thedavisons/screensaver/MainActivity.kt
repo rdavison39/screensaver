@@ -34,6 +34,9 @@ import ca.thedavisons.screensaver.immich.ImmichRepository
 import ca.thedavisons.screensaver.immich.ImmichSettingsStore
 import ca.thedavisons.screensaver.immich.SlideshowTransitionMode
 import coil.load
+import coil.request.CachePolicy
+import android.text.method.PasswordTransformationMethod
+import android.graphics.Typeface
 import coil.dispose
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -81,6 +84,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var immichStatusText: TextView
     private lateinit var immichServerUrlInput: EditText
     private lateinit var immichApiKeyInput: EditText
+    private lateinit var apiKeyVisibilityButton: Button
+    private var apiKeyVisible = false
+    private val previewLoader = lazy { authenticatedImageLoader(applicationContext) }
     private lateinit var shuffleCheckBox: CheckBox
     private lateinit var immichAlbumListContainer: LinearLayout
     private lateinit var saveImmichSettingsButton: Button
@@ -104,6 +110,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         ImmichSettingsStore.discoveryPreferences(this).unregisterOnSharedPreferenceChangeListener(previewSourceListener)
+        if (previewLoader.isInitialized()) previewLoader.value.shutdown()
         super.onDestroy()
     }
 
@@ -115,6 +122,18 @@ class MainActivity : AppCompatActivity() {
                 saveImmichSettingsButton.requestFocus()
             }
         }
+    }
+
+    override fun onPause() {
+        setApiKeyVisible(false)
+        super.onPause()
+    }
+
+    private fun setApiKeyVisible(visible: Boolean) {
+        apiKeyVisible = visible
+        immichApiKeyInput.transformationMethod = if (visible) null else PasswordTransformationMethod.getInstance()
+        immichApiKeyInput.setSelection(immichApiKeyInput.length())
+        apiKeyVisibilityButton.text = if (visible) "Hide API key" else "Show API key"
     }
 
     private fun createContentView(): ScrollView {
@@ -148,8 +167,16 @@ class MainActivity : AppCompatActivity() {
 
         immichApiKeyInput = EditText(this).apply {
             hint = "Immich API key"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            typeface = Typeface.MONOSPACE
+            transformationMethod = PasswordTransformationMethod.getInstance()
+            isSaveEnabled = false
+            if (Build.VERSION.SDK_INT >= 26) importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        apiKeyVisibilityButton = Button(this).apply {
+            text = "Show API key"
+            setOnClickListener { setApiKeyVisible(!apiKeyVisible) }
         }
 
         saveImmichSettingsButton = Button(this).apply {
@@ -341,7 +368,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         ImmichSettingsStore.loadAuthConfig(this)?.let { config ->
-            immichServerUrlInput.setText(config.serverUrl)
+            immichServerUrlInput.setText(normalizeServerUrl(config.serverUrl).orEmpty())
             immichApiKeyInput.setText(config.apiKey)
         }
 
@@ -351,6 +378,7 @@ class MainActivity : AppCompatActivity() {
         content.addView(immichStatusText)
         content.addView(immichServerUrlInput)
         content.addView(immichApiKeyInput)
+        content.addView(apiKeyVisibilityButton)
         content.addView(saveImmichSettingsButton)
         content.addView(testImmichConnectionButton)
         val sourceButton = Button(this).apply {
@@ -430,7 +458,7 @@ class MainActivity : AppCompatActivity() {
         immichStatusText.text = if (immichAuth == null) {
             "Immich: not configured"
         } else {
-            "Immich: configured for ${immichAuth.serverUrl}"
+            "Immich: configured"
         }
 
         statusText.text = "Selected albums: ${settings.selectedAlbumIds.size}"
@@ -528,9 +556,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        val requested = ImmichSettingsStore.loadAuthConfig(this)
         lifecycleScope.launch {
             immichStatusText.text = "Immich: testing connection..."
             val result = immichRepository.testConnection(this@MainActivity)
+            if (requested != ImmichSettingsStore.loadAuthConfig(this@MainActivity)) return@launch
             if (result.success && !result.resolvedServerUrl.isNullOrBlank()) {
                 val current = ImmichSettingsStore.loadAuthConfig(this@MainActivity)
                 if (current != null && current.serverUrl != result.resolvedServerUrl) {
@@ -559,9 +589,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        val requested = ImmichSettingsStore.loadAuthConfig(this)
         lifecycleScope.launch {
             immichStatusText.text = "Immich: loading albums..."
             val result = immichRepository.fetchAlbumsDetailed(this@MainActivity)
+            if (requested != ImmichSettingsStore.loadAuthConfig(this@MainActivity)) return@launch
             val albums = result.albums
 
             if (!result.resolvedServerUrl.isNullOrBlank()) {
@@ -722,6 +754,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun previewSelectedImmichSource() {
         previewJob?.cancel()
+        previewImage.dispose()
         previewJob = lifecycleScope.launch {
             val config = ImmichSettingsStore.discoveryConfig(this@MainActivity)
             previewSource = config
@@ -783,12 +816,11 @@ class MainActivity : AppCompatActivity() {
             android.widget.Toast.makeText(this@MainActivity, "Inventory refreshed: ${urls.size} photos", android.widget.Toast.LENGTH_LONG).show()
             previewImage.visibility = View.VISIBLE
             val apiKey = config.auth?.apiKey.orEmpty()
-            if (apiKey.isNotBlank()) {
-                previewImage.load(firstUrl) {
-                    addHeader("x-api-key", apiKey)
-                }
-            } else {
-                previewImage.load(firstUrl)
+            previewImage.load(firstUrl, previewLoader.value) {
+                if (apiKey.isNotBlank()) addHeader("x-api-key", apiKey)
+                diskCachePolicy(CachePolicy.DISABLED)
+                memoryCachePolicy(CachePolicy.DISABLED)
+                listener(onError = { _, _ -> previewStatusText.text = "Preview image unavailable." })
             }
         }
     }

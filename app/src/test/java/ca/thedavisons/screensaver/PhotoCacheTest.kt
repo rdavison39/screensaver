@@ -78,4 +78,11 @@ class PhotoCacheTest {
         assertTrue(cache.assets(source).isEmpty())
         assertTrue(cache.write("after", 12))
     }
+
+    @Test fun failedWriteAtCountLimitKeepsPublishedPhoto() {
+        val cache = PhotoCache(temporary.newFolder(), maxPhotos = 1, maxBytes = 100)
+        assertTrue(cache.write("retained", 12))
+        assertFalse(cache.put(source, "failed", cache.generation()) { it.write(jpeg(8)); false })
+        assertEquals(setOf("retained"), cache.assets(source))
+    }
 }

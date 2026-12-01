@@ -7,6 +7,14 @@ class DiscoveryRefreshTest {
     private val config = DiscoveryConfig(ImmichAuthConfig("https://example.invalid", "key"), listOf("a", "b"), true)
     private val refresh = DiscoveryRefresh().apply { updateConfig(config) }
 
+    @Test fun manualSnapshotIsComparedAgainstTheCommittedTimestamp() {
+        assertTrue(refresh.success(refresh.begin(config, 1)!!, listOf("background"), 10))
+        assertTrue(refresh.restoreNewer(config, listOf("manual"), 15))
+        assertFalse(refresh.restoreNewer(config, listOf("obsolete"), 12))
+        assertEquals(listOf("manual"), refresh.urls)
+        assertEquals(15L, refresh.lastSuccess)
+    }
+
     @Test fun completeSuccessReplacesCollectionAndEmptySuccessUsesFallbackPool() {
         assertTrue(refresh.success(refresh.begin(config, 1)!!, listOf("old"), 2))
         val replacement = refresh.begin(config, 3)!!

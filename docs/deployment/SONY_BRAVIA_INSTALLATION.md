@@ -1,0 +1,88 @@
+﻿# Sony Bravia installation and recovery
+
+Owner procedure for Sprint 003 Phase B. Use Android SDK Platform-Tools and the project’s Gradle toolchain. Enable developer options and authorized debugging on the TV while testing. Choose the TV's actual connection details from its settings. USB debugging or the TV's supported network debugging workflow may vary by model and Android version.
+
+## Build and preserve the previous APK
+
+Keep the BUILD_005 APK from commit 0338356 and tag SPRINT_003_BUILD_005-checkpoint as a separate, labelled file. Keep its signer available. If it must be rebuilt, use a separate checkout at that tag with the same toolchain and signing key. Compare signing certificate fingerprints with apksigner verify --print-certs from the Android SDK Build-Tools. An upgrade requires a compatible signer.
+
+~~~powershell
+Clear-Host
+.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest
+Get-FileHash '.\app\build\outputs\apk\debug\app-debug.apk' -Algorithm SHA256
+~~~
+
+The debug APK is app/build/outputs/apk/debug/app-debug.apk. Copy the prior APK elsewhere before building if it still occupies that path.
+
+## Connect and verify the target
+
+On TVs with wireless debugging pairing, run adb pair with the address and pairing port shown by the TV and enter its pairing code interactively. Use the separate connection port displayed by the TV for adb connect. On a TV that already exposes authorized network ADB, use its displayed connection address directly. For USB, approve the computer on the TV and skip adb connect.
+
+~~~powershell
+Clear-Host
+$adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
+& $adb devices -l
+# Network ADB only. Replace the placeholder with the TV's observed address and connection port.
+# & $adb connect '<TV-address:connection-port>'
+& $adb devices -l
+$tvSerial = Read-Host 'Enter the exact verified Sony Bravia serial from adb devices'
+if ([string]::IsNullOrWhiteSpace($tvSerial)) { throw 'TV serial is required' }
+& $adb -s $tvSerial shell getprop ro.product.manufacturer
+& $adb -s $tvSerial shell getprop ro.product.model
+& $adb -s $tvSerial shell dumpsys package ca.thedavisons.screensaver |
+    Select-String 'versionCode=|versionName='
+~~~
+
+Confirm the reported manufacturer, model and baseline version before proceeding. The following blocks use the same PowerShell session and verified serial.
+
+## Install over the existing app
+
+Run only after owner approval and target verification. The replace install preserves the app's data when package and signature are compatible. If it fails, retain the error and stop to investigate.
+
+~~~powershell
+Clear-Host
+& $adb -s $tvSerial install -r '.\app\build\outputs\apk\debug\app-debug.apk'
+if ($LASTEXITCODE -ne 0) { throw 'Upgrade failed' }
+& $adb -s $tvSerial shell dumpsys package ca.thedavisons.screensaver |
+    Select-String 'versionCode=|versionName='
+~~~
+
+Expect versionName 2.3.0 and versionCode 19.
+
+## Open ScreenSaver settings
+
+~~~powershell
+Clear-Host
+& $adb -s $tvSerial shell am start -n ca.thedavisons.screensaver/.MainActivity
+~~~
+
+Verify the setup header, retained settings and masked key. For owner-controlled credential replacement, create and save the replacement privately, verify connection and the production photo source, then revoke the previous key. A replacement key creates a new inventory, cache and shuffle identity even when the account is the same. Existing old-scope entries remain quarantined, subject to normal cache eviction.
+
+Use the TV remote to select ScreenSaver under the Sony Bravia system screensaver or ambient settings and choose Start now if offered. Menu labels and navigation vary by firmware. The Phase B checklist covers idle activation and normal exit separately.
+
+## Collect evidence and disconnect
+
+Choose Export diagnostics in ScreenSaver settings using the dedicated activity command above. Save using the system picker when offered. If the app reports a Downloads filename, pull that exact file. On older Android TVs without a picker, the debug private report is available with run-as. The private debug report is written even when the picker is cancelled.
+
+~~~powershell
+Clear-Host
+& $adb -s $tvSerial logcat -d -s ScreenSaverDiscovery MyDreamService
+& $adb -s $tvSerial shell run-as ca.thedavisons.screensaver cat no_backup/screensaver-diagnostics.txt
+# If the app reported a Downloads filename, substitute it explicitly.
+# & $adb -s $tvSerial pull '/sdcard/Download/<reported-filename>' .
+& $adb -s $tvSerial shell dumpsys meminfo ca.thedavisons.screensaver
+& $adb -s $tvSerial shell run-as ca.thedavisons.screensaver du -k no_backup/playback-v1 databases
+~~~
+
+Review evidence locally before sharing. Disconnect the approved network ADB session and disable debugging on the TV if no longer needed.
+
+~~~powershell
+Clear-Host
+& $adb disconnect $tvSerial
+~~~
+
+For USB, unplug the debugging cable instead.
+
+## Rollback and recovery
+
+Android may reject an older version code even with matching signatures. Developer downgrade flags depend on build and device policy. BUILD_006 adds no database schema change relative to BUILD_005, but old software would restore its older credential and transport behavior. A downgrade should be separately approved and its data compatibility checked. Preserve both APKs and the historical Git checkpoint. Prefer a safe configuration correction or a separately approved forward recovery build carrying known-good code and a higher version code. Retain local data when diagnosing signer, package or version errors. Uninstall and package-data clearing are destructive recovery options that require explicit approval.

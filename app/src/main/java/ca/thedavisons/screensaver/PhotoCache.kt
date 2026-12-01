@@ -74,16 +74,17 @@ internal class PhotoCache(
 
     @Synchronized
     fun put(scope: String, asset: String, expectedGeneration: Long,
-        protect: Set<String> = emptySet(), encode: (OutputStream) -> Boolean): Boolean {
+        protect: Set<String> = emptySet(), onIoFailure: () -> Unit = {},
+        encode: (OutputStream) -> Boolean): Boolean {
         initialize()
         val key = key(scope, asset) ?: return false
         if (generation != expectedGeneration || key in entries || maxPhotos < 1 || maxBytes < 1) return false
         val temporary = File(directory, "pending.tmp")
-        if (!removeFile(temporary) || !directory.isDirectory && !directory.mkdirs()) return false
-        val protectedKeys = protect.mapNotNullTo(mutableSetOf()) { key(scope, it) }
-        while (entries.size >= maxPhotos || bytes >= maxBytes) {
-            if (!evict(protectedKeys)) return false
+        if (!removeFile(temporary) || !directory.isDirectory && !directory.mkdirs()) {
+            onIoFailure()
+            return false
         }
+        val protectedKeys = protect.mapNotNullTo(mutableSetOf()) { key(scope, it) }
         val destination = File(directory, key)
         return try {
             var written = 0L
@@ -91,9 +92,9 @@ internal class PhotoCache(
                 val bounded = object : FilterOutputStream(stream) {
                     override fun write(value: Int) = write(byteArrayOf(value.toByte()), 0, 1)
                     override fun write(buffer: ByteArray, offset: Int, length: Int) {
-                        if (written + length > maxBytes) throw IOException()
+                        if (written + length > maxBytes) throw CacheCapacityExceeded()
                         while (bytes + written + length > maxBytes) {
-                            if (!evict(protectedKeys)) throw IOException()
+                            if (!evict(protectedKeys)) throw CacheCapacityExceeded()
                         }
                         out.write(buffer, offset, length)
                         written += length
@@ -102,11 +103,19 @@ internal class PhotoCache(
                 if (!encode(bounded) || written == 0L) return false
                 stream.fd.sync()
             }
-            if (!hasJpegEnvelope(temporary) || !temporary.renameTo(destination)) return false
+            if (!hasJpegEnvelope(temporary)) return false
+            while (entries.size >= maxPhotos) if (!evict(protectedKeys)) return false
+            if (!temporary.renameTo(destination)) {
+                onIoFailure()
+                return false
+            }
             entries[key] = destination
             bytes += destination.length()
             true
+        } catch (_: CacheCapacityExceeded) {
+            false
         } catch (_: IOException) {
+            onIoFailure()
             false
         } finally {
             removeFile(temporary)
@@ -134,12 +143,13 @@ internal class PhotoCache(
         while (entries.size > maxPhotos || bytes > maxBytes) if (!evict()) break
     }
 
+    private class CacheCapacityExceeded : IOException()
+
     private fun evict(protectedKeys: Set<String> = emptySet()): Boolean {
         val victim = entries.values.firstOrNull { it !in pinned && it.name !in protectedKeys } ?: return false
-        val length = victim.length()
         if (!removeFile(victim)) return false
         entries.remove(victim.name)
-        bytes -= length
+        recount()
         return true
     }
 

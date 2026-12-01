@@ -33,13 +33,16 @@ internal object DiagnosticReport {
             appendLine("Stored photographs eligible for this source: ${cache.eligible}")
             appendLine("Cache storage: ${cache.bytes} of ${PhotoCache.MAX_BYTES} bytes")
             appendLine("Cache replenishment: ${state.replenishment}")
-            appendLine("Cache hits: ${state.hits} • misses: ${state.misses}")
+            appendLine("Cache hits this process: ${state.hits} • misses: ${state.misses}")
             appendLine("Immich connection: ${state.connection}")
             appendLine("Last successful server communication: ${date(state.lastContact ?: saved?.savedAt)}")
             appendLine("Last successful inventory refresh: ${date(saved?.savedAt)}")
             appendLine("Inventory refresh interval: ${config.refreshMinutes} minutes")
             appendLine("Last refresh: ${state.refreshResult}" + (state.refreshDuration?.let { " ($it ms)" } ?: ""))
-            appendLine("Refresh successes: ${state.refreshSuccess} • failures: ${state.refreshFailure}")
+            appendLine("Refresh successes this process: ${state.refreshSuccess} • failures: ${state.refreshFailure}")
+            if (state.refreshResult == "Failed") {
+                appendLine(if (saved == null) "Retained inventory: unavailable" else "Retained inventory: ${saved.ids.size} eligible photographs")
+            }
             appendLine("Recent failure: ${state.failure ?: state.recentFailure ?: "Unavailable"}")
             appendLine("Offline playback: ${if (state.offline) "Yes" else "No"}")
             appendLine("Offline repeat: ${if (state.repeating) "Yes" else "No"}")

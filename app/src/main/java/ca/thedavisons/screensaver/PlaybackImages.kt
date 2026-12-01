@@ -33,14 +33,16 @@ internal object PhotoStorage {
     ).also { cache = it }
 }
 
+internal fun authenticatedImageLoader(context: Context): ImageLoader = ImageLoader.Builder(context)
+    .okHttpClient {
+        OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+            .callTimeout(15, TimeUnit.SECONDS).build()
+    }
+    .build()
+
 internal class PlaybackImages(private val context: Context, scope: CoroutineScope) {
     private val api = ImmichApiClient()
-    private val loader = ImageLoader.Builder(context)
-        .okHttpClient {
-            OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-                .callTimeout(15, TimeUnit.SECONDS).build()
-        }
-        .build()
+    private val loader = authenticatedImageLoader(context)
     private val cache by lazy { PhotoStorage.cache(context) }
     private data class Write(val scope: String, val asset: String, val generation: Long,
         val protect: Set<String>, val bitmap: Bitmap)
@@ -49,7 +51,8 @@ internal class PlaybackImages(private val context: Context, scope: CoroutineScop
     private val writer = scope.launch(Dispatchers.IO) {
         for (write in writes) {
             ensureActive()
-            cache.put(write.scope, write.asset, write.generation, write.protect) {
+            cache.put(write.scope, write.asset, write.generation, write.protect,
+                onIoFailure = { PlaybackDiagnostics.error(write.scope, "Storage prevented saving a cached photograph") }) {
                 val encoded = write.bitmap.compress(Bitmap.CompressFormat.JPEG, 94, it)
                 ensureActive()
                 encoded

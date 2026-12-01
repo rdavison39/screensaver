@@ -31,8 +31,8 @@ internal class InventoryDatabase(context: Context): SQLiteOpenHelper(context, "p
             InventorySnapshot(ids, saved)
         }
     }
-    suspend fun replace(config: DiscoveryConfig, ids: List<String>) {
-        val key = config.shuffleScope() ?: return
+    suspend fun replace(config: DiscoveryConfig, ids: List<String>): Long {
+        val key = requireNotNull(config.shuffleScope())
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -43,9 +43,11 @@ internal class InventoryDatabase(context: Context): SQLiteOpenHelper(context, "p
                     stmt.bindString(1,key); stmt.bindLong(2,i.toLong()); stmt.bindString(3,id); stmt.executeInsert()
                 }
             }
-            db.execSQL("INSERT OR REPLACE INTO snapshots VALUES (?,?)", arrayOf<Any>(key,System.currentTimeMillis()))
+            val savedAt = System.currentTimeMillis()
+            db.execSQL("INSERT OR REPLACE INTO snapshots VALUES (?,?)", arrayOf<Any>(key, savedAt))
             currentCoroutineContext().ensureActive()
             db.setTransactionSuccessful()
+            return savedAt
         } finally { db.endTransaction() }
     }
 }

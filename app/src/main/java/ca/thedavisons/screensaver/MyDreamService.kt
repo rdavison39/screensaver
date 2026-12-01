@@ -260,6 +260,7 @@ class MyDreamService : DreamService() {
         discovery.reset()
         clearPrefetch()
         cancelFrame()
+        if (::primaryImageView.isInitialized) clearDisplayed()
         rotation = null
         rotationLoad = null
         rotationDatabase?.close()
@@ -355,15 +356,16 @@ class MyDreamService : DreamService() {
                     }
                 }
                 PlaybackDiagnostics.refresh(source, started = true)
-                val (result, urls) = immichRepository.discoverSelectedAlbums(config, shufflePreview = false, context = this@MyDreamService)
+                val (result, urls, savedAt) = immichRepository.discoverSelectedAlbums(config, shufflePreview = false, context = this@MyDreamService)
                 if (!config.sameSource(ImmichSettingsStore.discoveryConfig(this@MyDreamService))) return@launch
                 val positions = prepareInventory(result.ids)
                 val completedAt = System.currentTimeMillis()
-                if (!discovery.success(ticket, urls, completedAt)) return@launch
+                if (!discovery.success(ticket, urls, savedAt)) return@launch
                 applyInventory(result.ids, positions)
                 if (urls.isNotEmpty() && currentImageIndex >= urls.size) currentImageIndex = 0
                 fallbackReason = if (urls.isEmpty()) "Immich returned no playable images from selected source." else ""
-                nextRefreshAt = SystemClock.elapsedRealtime() + config.refreshMinutes * 60_000L
+                nextRefreshAt = SystemClock.elapsedRealtime() +
+                    inventoryRefreshDelay(savedAt, completedAt, config.refreshMinutes)
                 markConnectionSuccess(completedAt)
                 updateConnection(config)
                 PlaybackDiagnostics.refresh(source, false, true, SystemClock.elapsedRealtime() - started)
@@ -1072,7 +1074,7 @@ class MyDreamService : DreamService() {
         showingPrimaryImage = !showingPrimaryImage
         visibleAssets = incomingAssets
         incomingAssets = emptySet()
-        inactiveImageView().alpha = 0f
+        inactiveImageView().setImageDrawable(null)
         resetTransitionState(inactiveImageView(), 0f)
         startPhotoMotionOnView(activeImageView(), intervalMs)
     }

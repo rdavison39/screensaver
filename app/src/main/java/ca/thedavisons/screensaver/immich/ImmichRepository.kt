@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.random.Random
 
 class ImmichRepository(
@@ -69,19 +71,33 @@ class ImmichRepository(
         config: DiscoveryConfig,
         shufflePreview: Boolean = config.shuffle,
         context: Context? = null
-    ): Pair<DiscoveryResult, List<String>> =
+    ): Triple<DiscoveryResult, List<String>, Long> =
         withContext(Dispatchers.IO) {
-            val auth = config.auth ?: throw DiscoveryFailure("not_configured")
-            val discovery = if (config.source != PhotoSource.ALBUMS) MetadataDiscovery { path, body -> apiClient.requestDiscovery(auth, path, body) }.discover(config.source) else AlbumDiscovery(
+            inventoryRefresh.withLock {
+                discoverAndSave(config, shufflePreview, context)
+            }
+        }
+
+    private suspend fun discoverAndSave(config: DiscoveryConfig, shufflePreview: Boolean,
+        context: Context?): Triple<DiscoveryResult, List<String>, Long> {
+        val auth = config.auth ?: throw DiscoveryFailure("not_configured")
+        val discovery = if (config.source != PhotoSource.ALBUMS) {
+            MetadataDiscovery { path, body -> apiClient.requestDiscovery(auth, path, body) }.discover(config.source)
+        } else {
+            AlbumDiscovery(
                 request = { path, body -> apiClient.requestDiscovery(auth, path, body) },
                 log = { Log.i(DISCOVERY_TAG, it) }
             ).discover(config.albums)
-            if (context != null) InventoryDatabase(context.applicationContext).use { it.replace(config, discovery.ids) }
-            val urls = discovery.ids.map { apiClient.buildOriginalUrl(auth, it) }
-            discovery to if (shufflePreview && urls.size > 1) {
-                urls.shuffled(Random(System.currentTimeMillis()))
-            } else {
-                urls
-            }
         }
+        val savedAt = context?.let {
+            InventoryDatabase(it.applicationContext).use { db -> db.replace(config, discovery.ids) }
+        } ?: System.currentTimeMillis()
+        val urls = discovery.ids.map { apiClient.buildOriginalUrl(auth, it) }
+        val ordered = if (shufflePreview && urls.size > 1) urls.shuffled(Random(System.currentTimeMillis())) else urls
+        return Triple(discovery, ordered, savedAt)
+    }
+
+    private companion object {
+        val inventoryRefresh = Mutex()
+    }
 }
