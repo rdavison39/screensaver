@@ -503,7 +503,7 @@ class MyDreamService : DreamService() {
             connection.lastSuccess != null -> "Connected"
             else -> "Unknown"
         }
-        PlaybackDiagnostics.connection(source, state, connection.lastSuccess, connection.failure)
+        PlaybackDiagnostics.connection(source, state, connection.failure)
         PlaybackDiagnostics.update(source) {
             it.copy(replenishment = when {
                 localPlayback() -> "Paused"

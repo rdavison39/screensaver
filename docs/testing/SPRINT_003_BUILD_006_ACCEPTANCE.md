@@ -134,3 +134,23 @@ Preconditions for this stage: All earlier stages completed or reviewed as deferr
 | TV-073 | Review limitations | Review every deferred or failed item and defect record | Owner understands outstanding issues | Pending | Deferred | |
 | TV-074 | Record owner acceptance | Record explicit owner decision with date and evidence | Acceptance is recorded only after approval | Pending | Deferred | |
 | TV-075 | Prepare release checkpoint | Record acceptance summary and propose checkpoint for approval | Release evidence complete; Git changes require separate approval | Pending | Deferred | |
+
+## Owner observations after BUILD_006 installation
+
+The table above preserves the original plan. The owner subsequently verified installation of build 19, retained operation against the People inventory, authentication, activation, transitions, proportions, variety, companion layout and 10-second cadence during about 50 minutes. After a process restart, the inventory, all 100 cached images and nonzero shuffle progress remained present. See the [BUILD_006B evidence](../requirements/SPRINT_003_BUILD_006B.md) for exact counts, memory samples and limitations. Exact shuffle continuity, scheduled and failed refresh, byte-cap saturation, offline and recovery, TV reboot and full acceptance remain pending.
+
+## BUILD_006B focused physical checks
+
+Use the standalone settings command above after owner-approved upgrade.
+
+| ID | Objective and expected result | Status |
+| --- | --- | --- |
+| TV-006B-01 | Upgrade with the same signer and inspect the launcher. Build 20 displays the approved banner, recognizable icon and Ron's ScreenSaver label after the launcher refreshes. | Deferred |
+| TV-006B-02 | Compare build 19 and build 20 settings, DreamService selection, inventory, cache and shuffle before playback. Existing data and selection remain available. | Deferred |
+| TV-006B-03 | Record both timestamps, obtain a new network image, then reopen settings after a process restart. Server contact persists separately; the inventory time only changes on a completed refresh and the live status can be Unknown. | Deferred |
+| TV-006B-04 | Use eligible cached playback and a scoped outage with recovery. Cache hits and failures leave historical contact unchanged. A new authenticated success can advance it. | Deferred |
+| TV-006B-05 | Record TV input and timing during an owner-managed no-signal shutdown comparison. Capture evidence without treating the suspected setting as a confirmed cause. | Deferred |
+
+## Development closeout decision
+
+December 1, 2026: owner intends to conclude active development with BUILD_006B and defer extended acceptance. The focused build 20 upgrade and basic operation checks remain pending at the documentation audit. Preserve the original checklist and recorded build 19 observations. No unperformed check is passed by the proposed development-closeout tag. Record any later physical evidence separately. See [handover](../../FOR-NEXT-SPRINT.md).

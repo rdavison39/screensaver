@@ -111,7 +111,9 @@ internal class PlaybackImages(private val context: Context, scope: CoroutineScop
             }
             return Load(null, failure = failure)
         }
-        val drawable = (result as SuccessResult).drawable
+        val success = result as SuccessResult
+        ServerContactHistory.recordPhoto(context, scope, success.dataSource, System.currentTimeMillis())
+        val drawable = success.drawable
         val bitmap = (drawable as? BitmapDrawable)?.bitmap
         if (bitmap != null && !forceNetwork) writes.trySend(Write(scope, asset, generation, protect, bitmap))
         return Load(drawable, serverContact = true)

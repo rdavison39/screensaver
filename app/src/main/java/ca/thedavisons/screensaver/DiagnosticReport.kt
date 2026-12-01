@@ -19,6 +19,7 @@ internal object DiagnosticReport {
         val eligible = saved?.ids?.toHashSet().orEmpty()
         val cache = (photoCache ?: PhotoStorage.cache(context)).stats(scope, eligible)
         val state = PlaybackDiagnostics.read(scope)
+        val lastContact = ServerContactHistory.read(context, scope) ?: saved?.savedAt
         val shuffle = if (config.shuffle && scope.isNotEmpty() && saved != null)
             ShuffleDatabase(context).use { it.progress(scope).read() } else null
         val displayed = shuffle?.used?.count { it in eligible }
@@ -35,7 +36,7 @@ internal object DiagnosticReport {
             appendLine("Cache replenishment: ${state.replenishment}")
             appendLine("Cache hits this process: ${state.hits} • misses: ${state.misses}")
             appendLine("Immich connection: ${state.connection}")
-            appendLine("Last successful server communication: ${date(state.lastContact ?: saved?.savedAt)}")
+            appendLine("Last successful server communication: ${date(lastContact)}")
             appendLine("Last successful inventory refresh: ${date(saved?.savedAt)}")
             appendLine("Inventory refresh interval: ${config.refreshMinutes} minutes")
             appendLine("Last refresh: ${state.refreshResult}" + (state.refreshDuration?.let { " ($it ms)" } ?: ""))

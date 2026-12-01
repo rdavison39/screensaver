@@ -1,4 +1,4 @@
-﻿# Sony Bravia installation and recovery
+# Sony Bravia installation and recovery
 
 Owner procedure for Sprint 003 Phase B. Use Android SDK Platform-Tools and the project’s Gradle toolchain. Enable developer options and authorized debugging on the TV while testing. Choose the TV's actual connection details from its settings. USB debugging or the TV's supported network debugging workflow may vary by model and Android version.
 
@@ -47,7 +47,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Upgrade failed' }
     Select-String 'versionCode=|versionName='
 ~~~
 
-Expect versionName 2.3.0 and versionCode 19.
+For the current BUILD_006B APK expect versionName 2.3.1 and versionCode 20. Build 19 was the earlier Phase B baseline. Verify the actual APK before installing.
 
 ## Open ScreenSaver settings
 
@@ -86,3 +86,7 @@ For USB, unplug the debugging cable instead.
 ## Rollback and recovery
 
 Android may reject an older version code even with matching signatures. Developer downgrade flags depend on build and device policy. BUILD_006 adds no database schema change relative to BUILD_005, but old software would restore its older credential and transport behavior. A downgrade should be separately approved and its data compatibility checked. Preserve both APKs and the historical Git checkpoint. Prefer a safe configuration correction or a separately approved forward recovery build carrying known-good code and a higher version code. Retain local data when diagnosing signer, package or version errors. Uninstall and package-data clearing are destructive recovery options that require explicit approval.
+
+## BUILD_006B upgrade note
+
+For build 20, follow the same verified-device replace-install procedure. Expect versionName 2.3.1, versionCode 20 and the label Ron's ScreenSaver. Preserve the previous compatible build 19 APK separately. The owner also retained the historical build 9 APK before the build 19 upgrade. After an owner-approved install, check the launcher banner and icon, retained settings and the separate historical server contact and inventory refresh times. Use the standalone MainActivity command above to open settings. Android version-code and signer restrictions still apply to rollback. Build 20 changes no inventory, cache or shuffle format.

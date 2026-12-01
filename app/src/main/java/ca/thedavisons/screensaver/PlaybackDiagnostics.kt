@@ -3,7 +3,6 @@ package ca.thedavisons.screensaver
 internal object PlaybackDiagnostics {
     data class State(
         val connection: String = "Unknown",
-        val lastContact: Long? = null,
         val failure: String? = null,
         val recentFailure: String? = null,
         val offline: Boolean = false,
@@ -54,11 +53,11 @@ internal object PlaybackDiagnostics {
                 refreshFailure = it.refreshFailure + if (success == false) 1 else 0)
         }
 
-    fun connection(scope: String, state: String, lastContact: Long?, failure: String?) =
+    fun connection(scope: String, state: String, failure: String?) =
         update(scope) {
             val events = if (it.connection == state && it.failure == failure) it.events
                 else (it.events + listOfNotNull(state, failure).joinToString(" / ")).takeLast(8)
-            it.copy(connection = state, lastContact = lastContact ?: it.lastContact, failure = failure,
+            it.copy(connection = state, failure = failure,
                 recentFailure = failure ?: it.recentFailure, events = events)
         }
 }

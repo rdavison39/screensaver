@@ -9,10 +9,18 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import ca.thedavisons.screensaver.immich.DiscoveryConfig
 import ca.thedavisons.screensaver.immich.ImmichAuthConfig
+import ca.thedavisons.screensaver.immich.ImmichApiClient
+import ca.thedavisons.screensaver.immich.ImmichRepository
+import ca.thedavisons.screensaver.immich.ImmichSettingsStore
 import ca.thedavisons.screensaver.immich.InventoryDatabase
 import ca.thedavisons.screensaver.immich.PhotoSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import coil.decode.DataSource
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -95,6 +103,64 @@ class Build005StorageTest {
             assertEquals(ShuffleProgress(setOf("photo"), listOf("photo"), 1), store.read())
             store.beginCycle()
             assertEquals(ShuffleProgress(emptySet(), listOf("photo"), 2), store.read())
+        }
+    }
+
+    @Test fun serverContactSurvivesStorageReopenAndLeavesInventoryTimestampUnchanged() = runBlocking {
+        val databaseContext = isolatedContext()
+        val preferencesName = "test_contact_" + java.util.UUID.randomUUID()
+        fun contactContext() = object : ContextWrapper(databaseContext) {
+            override fun getSharedPreferences(name: String, mode: Int) =
+                baseContext.getSharedPreferences(preferencesName, mode)
+        }
+        val config = DiscoveryConfig(
+            ImmichAuthConfig("https://example.invalid", "synthetic-key"), emptyList(), true, PhotoSource.ALL
+        )
+        val scope = checkNotNull(config.shuffleScope())
+        val other = checkNotNull(config.copy(source = PhotoSource.PEOPLE).shuffleScope())
+        try {
+            val refreshAt = InventoryDatabase(databaseContext).use { it.replace(config, listOf("a")) }
+            ServerContactHistory.recordPhoto(contactContext(), scope, DataSource.NETWORK, refreshAt + 1000)
+            ServerContactHistory.recordPhoto(contactContext(), scope, DataSource.DISK, refreshAt + 2000)
+            ServerContactHistory.recordPhoto(contactContext(), scope, DataSource.MEMORY_CACHE, refreshAt + 3000)
+            val reopened = contactContext()
+            assertEquals(refreshAt + 1000, ServerContactHistory.read(reopened, scope))
+            assertNull(ServerContactHistory.read(reopened, other))
+            assertEquals("Unknown", PlaybackDiagnostics.read(scope).connection)
+            assertEquals(refreshAt, InventoryDatabase(databaseContext).use { it.read(config)?.savedAt })
+            assertEquals(setOf(scope), reopened.getSharedPreferences("", Context.MODE_PRIVATE).all.keys)
+        } finally {
+            databaseContext.deleteSharedPreferences(preferencesName)
+        }
+    }
+
+    @Test fun rejectedConnectionDoesNotCreateServerContact() = runBlocking {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefix = "test_contact_" + java.util.UUID.randomUUID()
+        val names = mutableSetOf<String>()
+        val context = object : ContextWrapper(target) {
+            override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences {
+                val isolated = "$prefix-$name"
+                synchronized(names) { names.add(isolated) }
+                return baseContext.getSharedPreferences(isolated, mode)
+            }
+        }
+        var authorized = false
+        val api = ImmichApiClient(OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(if (authorized) 200 else 403).message("synthetic").body("[]".toResponseBody()).build()
+        }.build())
+        try {
+            ImmichSettingsStore.saveAuthConfig(context, ImmichAuthConfig("https://example.invalid", "synthetic-key"))
+            val scope = checkNotNull(ImmichSettingsStore.discoveryConfig(context).shuffleScope())
+            val repository = ImmichRepository(api)
+            assertFalse(repository.testConnection(context).success)
+            assertNull(ServerContactHistory.read(context, scope))
+            authorized = true
+            assertTrue(repository.testConnection(context).success)
+            assertNotNull(ServerContactHistory.read(context, scope))
+        } finally {
+            names.forEach(target::deleteSharedPreferences)
         }
     }
 }

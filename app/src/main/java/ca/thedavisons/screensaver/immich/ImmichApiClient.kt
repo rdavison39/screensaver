@@ -332,7 +332,8 @@ class ImmichApiClient(
                     if (parsed.isEmpty()) {
                         ImmichAlbumsResult(
                             emptyList(),
-                            "Connected, but no albums are visible to this API key"
+                            "Connected, but no albums are visible to this API key",
+                            resolvedServerUrl = baseUrl
                         )
                     } else {
                         ImmichAlbumsResult(parsed, resolvedServerUrl = baseUrl)

@@ -24,3 +24,9 @@
 - Record deferred tests explicitly. Never report unexecuted tests as passed.
 - Whenever providing instructions requiring the ScreenSaver settings screen, include standalone PowerShell ADB commands to open MainActivity.
 - Begin all PowerShell command blocks with Clear-Host.
+
+## Handover and release checkpoints
+
+- Read `FOR-NEXT-SPRINT.md` and current build records before resuming a paused project. No new sprint or build is implied by closeout.
+- Record APK version, size, timestamp, SHA-256, actual deployment and test status; distinguish development closeout from full physical acceptance.
+- Preserve compatible signing material and release APKs privately outside Git. Review staged content for secrets and unrelated changes; obtain explicit approval before tagging as well as committing or pushing.

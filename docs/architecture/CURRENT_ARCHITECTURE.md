@@ -1,5 +1,7 @@
 # Current ScreenSaver architecture
 
+**Reading guide:** Current software baseline is BUILD_006B (2.3.1 / 20). The baseline and earlier sections below are historical snapshots, not a complete description of current behavior. Later build sections and their requirements supersede conflicting earlier descriptions (including fallback photos, volatile inventory, rotation history and diagnostics). See [handover](../../FOR-NEXT-SPRINT.md).
+
 ## Sprint 3 Build 002
 
 Build 002 sets version 1.9, code 10, with the same app ID and preference keys. The baseline below describes Build 001.
@@ -81,3 +83,9 @@ Version 2.3.0, code 19, retains the BUILD_005 storage formats and source identit
 Manual and background discovery share a mutex. The dream schedules and compares refreshes by the timestamp committed with the inventory, preserving current-scope eligibility and existing offline and shuffle behavior. Cache publication still bounds bytes during encoding and now delays count eviction until validation. Playback releases hidden and stopped drawables. Reports label process-local counters and identify retained inventory after refresh failure.
 
 Orientation investigation found no reproducible application defect. Preview, original fallback, Coil decode, normalized cache encoding and drawable-based rendering retain their established behavior. Synthetic EXIF coverage is supplied for later Android execution. See the [Build 006 requirements](../requirements/SPRINT_003_BUILD_006.md) for findings and the Phase B handoff.
+
+## Sprint 003 Build 006B
+
+Version 2.3.1, code 20, shares Ron's ScreenSaver across application, launcher activity and dream labels. MainActivity declares the approved xhdpi banner alongside its existing intent categories. Legacy, round and adaptive launcher resources use the approved artwork derivatives.
+
+ServerContactHistory stores the last authenticated contact using the same server, credential and source hash as inventory and shuffle. Only network images and successful protected requests contribute. A complete inventory database commit remains the only update to refresh time. Live reachability stays process-local, and restored timestamps do not establish a connection. The asynchronous history preferences are excluded from backup and transfer. Existing inventory, cache, settings, shuffle and dream formats are unchanged.

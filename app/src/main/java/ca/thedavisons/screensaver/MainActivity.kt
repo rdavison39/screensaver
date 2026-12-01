@@ -145,7 +145,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "Immich TV Setup v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+            text = "${getString(R.string.app_name)} v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
         }
 
@@ -573,7 +573,7 @@ class MainActivity : AppCompatActivity() {
             }
             val source = ImmichSettingsStore.discoveryConfig(this@MainActivity).shuffleScope()
             if (source != null && result.success) {
-                PlaybackDiagnostics.connection(source, "Connected", System.currentTimeMillis(), null)
+                PlaybackDiagnostics.connection(source, "Connected", null)
                 updateDiagnostics()
             }
             immichStatusText.text = if (result.success) {
@@ -777,7 +777,7 @@ class MainActivity : AppCompatActivity() {
                 Log.i(DISCOVERY_TAG, "event=preview ${result.summary()}")
                 PlaybackDiagnostics.refresh(source, false, true, SystemClock.elapsedRealtime() - started)
                 PlaybackDiagnostics.inventoryPublished(source)
-                PlaybackDiagnostics.connection(source, "Connected", System.currentTimeMillis(), null)
+                PlaybackDiagnostics.connection(source, "Connected", null)
                 updateDiagnostics()
                 images
             } catch (e: CancellationException) {
@@ -789,7 +789,7 @@ class MainActivity : AppCompatActivity() {
                 Log.i(DISCOVERY_TAG, "event=preview_failed reason=$reason")
                 PlaybackDiagnostics.refresh(source, false, false, SystemClock.elapsedRealtime() - started)
                 ConnectionRetry.discoveryFailure(reason)?.let {
-                    PlaybackDiagnostics.connection(source, it, null, it)
+                    PlaybackDiagnostics.connection(source, it, it)
                 }
                 updateDiagnostics()
                 val retained = try { immichRepository.cached(this@MainActivity, config)?.first?.size } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
@@ -820,7 +820,15 @@ class MainActivity : AppCompatActivity() {
                 if (apiKey.isNotBlank()) addHeader("x-api-key", apiKey)
                 diskCachePolicy(CachePolicy.DISABLED)
                 memoryCachePolicy(CachePolicy.DISABLED)
-                listener(onError = { _, _ -> previewStatusText.text = "Preview image unavailable." })
+                listener(
+                    onSuccess = { _, result ->
+                        val contactAt = System.currentTimeMillis()
+                        lifecycleScope.launch {
+                            ServerContactHistory.recordPhoto(applicationContext, source, result.dataSource, contactAt)
+                        }
+                    },
+                    onError = { _, _ -> previewStatusText.text = "Preview image unavailable." }
+                )
             }
         }
     }
