@@ -57,6 +57,19 @@ internal class DiscoveryRefresh {
         return true
     }
 
+    fun restoreNewer(config: DiscoveryConfig, replacement: List<String>, savedAt: Long): Boolean {
+        if (source?.sameSource(config) != true || savedAt < (lastSuccess ?: Long.MIN_VALUE)) return false
+        urls = replacement
+        lastSuccess = savedAt
+        lastFailure = null
+        return true
+    }
+
+    fun reset() {
+        source = null
+        pending = null
+    }
+
     fun cancel(ticket: Ticket) {
         if (pending === ticket) pending = null
     }

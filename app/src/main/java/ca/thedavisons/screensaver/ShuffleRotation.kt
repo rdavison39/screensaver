@@ -2,7 +2,7 @@ package ca.thedavisons.screensaver
 
 import kotlin.random.Random
 
-internal data class ShuffleProgress(val used: Set<String>, val lastFrame: List<String>)
+internal data class ShuffleProgress(val used: Set<String>, val lastFrame: List<String>, val cycle: Int = 1)
 
 internal interface ShuffleProgressStore {
     fun read(): ShuffleProgress
@@ -13,9 +13,9 @@ internal interface ShuffleProgressStore {
 // One rotation belongs to one source and is used by the dream's main looper.
 internal class ShuffleRotation(
     private val store: ShuffleProgressStore,
-    private val random: Random = Random.Default
+    private val random: Random = Random.Default,
+    saved: ShuffleProgress = store.read()
 ) {
-    private val saved = store.read()
     private val used = saved.used.toMutableSet()
     private var lastFrame = saved.lastFrame
     private var eligible = emptySet<String>()
@@ -23,9 +23,10 @@ internal class ShuffleRotation(
     private val reserved = mutableSetOf<String>()
     private val unsuccessfulAttempts = mutableMapOf<String, Int>()
     private var boundaryFrame = emptyList<String>()
-    private var cycle = 0
+    private var offlineFrame = false
+    private var cycle = saved.cycle
 
-    fun diagnostics(): String = "event=shuffle_progress sessionCycle=$cycle eligible=${eligible.size} used=${used.count { it in eligible }} remaining=${remaining.size} reserved=${reserved.count { it !in used }}"
+    fun diagnostics(): String = "event=shuffle_progress cycle=$cycle eligible=${eligible.size} used=${used.count { it in eligible }} remaining=${remaining.size} reserved=${reserved.count { it !in used }}"
 
     fun reconcile(ids: Collection<String>) {
         val replacement = ids.toSet()
@@ -38,8 +39,31 @@ internal class ShuffleRotation(
     // Read-only lookahead: never reserve or consume shuffle progress.
     fun upcoming(limit: Int): List<String> = remaining.take(limit.coerceAtLeast(0))
 
+    fun nextOffline(candidates: List<String>, primary: Boolean): String? {
+        if (primary) {
+            if (!offlineFrame) {
+                // Resume an interrupted online reservation at the front of the online queue.
+                reserved.toList().asReversed().filter { it in eligible && it !in used }.forEach(remaining::addFirst)
+            }
+            reserved.clear()
+            offlineFrame = true
+        }
+        val available = candidates.filter { it in eligible && it !in reserved }
+        val unused = available.firstOrNull { it !in used }
+        if (unused != null) {
+            reserved.add(unused)
+        }
+        return unused ?: available.firstOrNull()
+    }
+
+    fun isUsed(asset: String): Boolean = asset in used
+
     fun nextPrimary(): String? {
-        finishFrame()
+        if (offlineFrame) {
+            offlineFrame = false
+            reserved.clear()
+            remaining.removeAll { it in used }
+        } else finishFrame()
         boundaryFrame = emptyList()
         if (remaining.isEmpty() && eligible.isNotEmpty()) {
             store.beginCycle()
@@ -64,9 +88,17 @@ internal class ShuffleRotation(
 
     fun displayed(vararg ids: String) {
         if (ids.any { it !in reserved || it !in eligible }) return
-        val newlyUsed = ids.filterNot { it in used }.toSet()
+        recordFrame(ids.toList())
+    }
+
+    fun displayedOffline(vararg ids: String) {
+        if (ids.any { it !in eligible || it !in reserved && it !in used }) return
+        recordFrame(ids.toList())
+    }
+
+    private fun recordFrame(frame: List<String>) {
+        val newlyUsed = frame.filterNot { it in used }.toSet()
         if (newlyUsed.isEmpty()) return
-        val frame = ids.toList()
         store.record(newlyUsed, frame)
         used.addAll(newlyUsed)
         lastFrame = frame
@@ -87,7 +119,7 @@ internal class ShuffleRotation(
     private fun refill() {
         remaining.clear()
         remaining.addAll(eligible.filterNot {
-            it in used || it in reserved || (unsuccessfulAttempts[it] ?: 0) >= ATTEMPTS_PER_CYCLE
+            it in used || !offlineFrame && it in reserved || (unsuccessfulAttempts[it] ?: 0) >= ATTEMPTS_PER_CYCLE
         }.shuffled(random))
     }
 

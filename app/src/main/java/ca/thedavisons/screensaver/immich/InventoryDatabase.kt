@@ -17,12 +17,19 @@ internal class InventoryDatabase(context: Context): SQLiteOpenHelper(context, "p
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
     fun read(config: DiscoveryConfig): InventorySnapshot? {
         val key = config.shuffleScope() ?: return null
-        val db = readableDatabase
-        val saved = db.rawQuery("SELECT saved FROM snapshots WHERE source=?", arrayOf(key)).use { if (it.moveToFirst()) it.getLong(0) else null } ?: return null
-        val ids = db.rawQuery("SELECT asset FROM inventory WHERE source=? ORDER BY position", arrayOf(key)).use { c ->
-            buildList { while(c.moveToNext()) add(c.getString(0)) }
+        val sql = "SELECT snapshots.saved, inventory.asset FROM snapshots " +
+            "LEFT JOIN inventory ON inventory.source = snapshots.source " +
+            "WHERE snapshots.source = ? ORDER BY inventory.position"
+        return readableDatabase.rawQuery(sql, arrayOf(key)).use { cursor ->
+            if (!cursor.moveToFirst()) return null
+            val saved = cursor.getLong(0)
+            val ids = buildList {
+                do {
+                    if (!cursor.isNull(1)) add(cursor.getString(1))
+                } while (cursor.moveToNext())
+            }
+            InventorySnapshot(ids, saved)
         }
-        return InventorySnapshot(ids, saved)
     }
     suspend fun replace(config: DiscoveryConfig, ids: List<String>) {
         val key = config.shuffleScope() ?: return

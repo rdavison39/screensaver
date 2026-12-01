@@ -1,6 +1,15 @@
 package ca.thedavisons.screensaver
 
+import android.content.ContentValues
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.os.SystemClock
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import java.io.File
 import ca.thedavisons.screensaver.immich.PhotoSource
 import android.content.SharedPreferences
 import android.text.InputType
@@ -29,9 +38,28 @@ import coil.dispose
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
     private var previewJob: Job? = null
+    private var diagnosticsJob: Job? = null
+    private var exportingDiagnostics = false
+    private lateinit var diagnosticsText: TextView
+    private lateinit var eligibleCountText: TextView
+    private val saveDiagnostics = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) lifecycleScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val report = File(noBackupFilesDir, DIAGNOSTIC_FILE)
+                    val output = contentResolver.openOutputStream(uri) ?: error("Export unavailable")
+                    output.use { stream -> report.inputStream().use { it.copyTo(stream) } }
+                }.isSuccess
+            }
+            Toast.makeText(this@MainActivity, if (saved) "Diagnostics exported." else "Unable to export diagnostics.",
+                Toast.LENGTH_LONG).show()
+        }
+    }
     private var previewSource: DiscoveryConfig? = null
     private val previewSourceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (ImmichSettingsStore.isDiscoverySourceKey(key) &&
@@ -81,6 +109,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        updateDiagnostics()
         if (isTvDevice) {
             saveImmichSettingsButton.post {
                 saveImmichSettingsButton.requestFocus()
@@ -338,6 +367,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         content.addView(sourceButton)
+        eligibleCountText = TextView(this).apply { text = "Eligible photographs: Unknown" }
+        content.addView(eligibleCountText)
         content.addView(Button(this).apply {
             text = "Refresh interval: ${ImmichSettingsStore.loadSlideshowSettings(this@MainActivity).refreshMinutes} minutes"
             setOnClickListener {
@@ -347,6 +378,7 @@ class MainActivity : AppCompatActivity() {
                         val settings = ImmichSettingsStore.loadSlideshowSettings(this@MainActivity)
                         ImmichSettingsStore.saveSlideshowSettings(this@MainActivity, settings.copy(refreshMinutes = intervals[index]))
                         text = "Refresh interval: ${intervals[index]} minutes"
+                        updateDiagnostics()
                     }.show()
             }
         })
@@ -373,12 +405,26 @@ class MainActivity : AppCompatActivity() {
         content.addView(transitionBulkButtons)
         content.addView(transitionButtons)
         content.addView(clearButton)
+        diagnosticsText = TextView(this).apply {
+            text = "Eligible photographs: Unknown"
+            setPadding(0, dp(16), 0, dp(8))
+        }
+        content.addView(diagnosticsText)
+        content.addView(Button(this).apply {
+            text = "Export diagnostics"
+            setOnClickListener { exportDiagnostics() }
+        })
+        content.addView(Button(this).apply {
+            text = "Clear photograph cache"
+            setOnClickListener { confirmClearCache() }
+        })
 
         root.addView(content)
         return root
     }
 
     private fun refreshStatus() {
+        updateDiagnostics()
         val immichAuth = ImmichSettingsStore.loadAuthConfig(this)
         val settings = ImmichSettingsStore.loadSlideshowSettings(this)
         immichStatusText.text = if (immichAuth == null) {
@@ -494,6 +540,11 @@ class MainActivity : AppCompatActivity() {
                     )
                     immichServerUrlInput.setText(result.resolvedServerUrl)
                 }
+            }
+            val source = ImmichSettingsStore.discoveryConfig(this@MainActivity).shuffleScope()
+            if (source != null && result.success) {
+                PlaybackDiagnostics.connection(source, "Connected", System.currentTimeMillis(), null)
+                updateDiagnostics()
             }
             immichStatusText.text = if (result.success) {
                 "Immich: connection successful"
@@ -682,18 +733,32 @@ class MainActivity : AppCompatActivity() {
             }
 
             previewStatusText.text = "Inventory refresh in progress..."
+            val source = config.shuffleScope().orEmpty()
+            val started = SystemClock.elapsedRealtime()
+            PlaybackDiagnostics.refresh(source, true)
+            updateDiagnostics()
             android.widget.Toast.makeText(this@MainActivity, "Refreshing photo inventory...", android.widget.Toast.LENGTH_SHORT).show()
 
             val urls = try {
                 val (result, images) = immichRepository.discoverSelectedAlbums(config, context = this@MainActivity)
                 Log.i(DISCOVERY_TAG, "event=preview ${result.summary()}")
+                PlaybackDiagnostics.refresh(source, false, true, SystemClock.elapsedRealtime() - started)
+                PlaybackDiagnostics.inventoryPublished(source)
+                PlaybackDiagnostics.connection(source, "Connected", System.currentTimeMillis(), null)
+                updateDiagnostics()
                 images
             } catch (e: CancellationException) {
+                PlaybackDiagnostics.refresh(source, false)
                 throw e
             } catch (e: Exception) {
                 if (!config.sameSource(ImmichSettingsStore.discoveryConfig(this@MainActivity))) return@launch
                 val reason = (e as? DiscoveryFailure)?.reason ?: "unexpected_discovery_error"
                 Log.i(DISCOVERY_TAG, "event=preview_failed reason=$reason")
+                PlaybackDiagnostics.refresh(source, false, false, SystemClock.elapsedRealtime() - started)
+                ConnectionRetry.discoveryFailure(reason)?.let {
+                    PlaybackDiagnostics.connection(source, it, null, it)
+                }
+                updateDiagnostics()
                 val retained = try { immichRepository.cached(this@MainActivity, config)?.first?.size } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
                 if (!config.sameSource(ImmichSettingsStore.discoveryConfig(this@MainActivity))) return@launch
                 val message = if (retained != null) "Refresh failed; retained $retained photos." else "Refresh failed; no saved inventory verified."
@@ -708,7 +773,7 @@ class MainActivity : AppCompatActivity() {
             val firstUrl = urls.firstOrNull()
 
             if (firstUrl.isNullOrBlank()) {
-                previewStatusText.text = "Preview: no images returned by Immich"
+                previewStatusText.text = "Inventory refreshed: 0 eligible photographs."
                 previewImage.setImageDrawable(null)
                 previewImage.visibility = View.GONE
                 return@launch
@@ -726,6 +791,99 @@ class MainActivity : AppCompatActivity() {
                 previewImage.load(firstUrl)
             }
         }
+    }
+
+    private fun updateDiagnostics() {
+        diagnosticsJob?.cancel()
+        val config = ImmichSettingsStore.discoveryConfig(this)
+        eligibleCountText.text = "Eligible photographs: " +
+            if (PlaybackDiagnostics.read(config.shuffleScope().orEmpty()).loading) "Loading" else "Unknown"
+        diagnosticsText.text = "Loading diagnostics…"
+        diagnosticsJob = lifecycleScope.launch {
+            try {
+                val report = DiagnosticReport.create(this@MainActivity, config)
+                if (config.sameSource(ImmichSettingsStore.discoveryConfig(this@MainActivity))) {
+                    eligibleCountText.text = "Eligible photographs: ${report.inventory}"
+                    diagnosticsText.text = report.details
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                diagnosticsText.text = "Diagnostics unavailable."
+            }
+        }
+    }
+
+    private fun exportDiagnostics() {
+        if (exportingDiagnostics) return
+        exportingDiagnostics = true
+        lifecycleScope.launch {
+            try {
+                val config = ImmichSettingsStore.discoveryConfig(this@MainActivity)
+                val report = DiagnosticReport.create(this@MainActivity, config)
+                withContext(Dispatchers.IO) {
+                    File(noBackupFilesDir, DIAGNOSTIC_FILE).writeText(report.details)
+                }
+                try {
+                    saveDiagnostics.launch(DIAGNOSTIC_FILE)
+                } catch (_: android.content.ActivityNotFoundException) {
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        val name = withContext(Dispatchers.IO) { saveDiagnosticsToDownloads(report.details) }
+                        Toast.makeText(this@MainActivity, "Saved in Downloads as $name", Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(this@MainActivity, "Report saved. Debug builds can retrieve it through ADB.",
+                            Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(this@MainActivity, "Unable to create diagnostics.", Toast.LENGTH_LONG).show()
+            } finally {
+                exportingDiagnostics = false
+            }
+        }
+    }
+
+    @androidx.annotation.RequiresApi(29)
+    private fun saveDiagnosticsToDownloads(report: String): String {
+        val name = "screensaver-diagnostics-${System.currentTimeMillis()}.txt"
+        val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }) ?: error("Downloads unavailable")
+        try {
+            val output = contentResolver.openOutputStream(uri) ?: error("Export unavailable")
+            output.bufferedWriter().use { it.write(report) }
+            contentResolver.update(uri, ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }, null, null)
+            return name
+        } catch (e: Exception) {
+            contentResolver.delete(uri, null, null)
+            throw e
+        }
+    }
+
+    private fun confirmClearCache() {
+        AlertDialog.Builder(this)
+            .setTitle("Clear photograph cache?")
+            .setMessage("Offline playback will have fewer photographs until downloads replenish the cache.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Clear") { _, _ ->
+                lifecycleScope.launch {
+                    val cleared = withContext(Dispatchers.IO) { PhotoStorage.cache(applicationContext).clear() }
+                    Toast.makeText(this@MainActivity, if (cleared) "Photograph cache cleared." else "Some cache files could not be removed.",
+                        Toast.LENGTH_LONG).show()
+                    updateDiagnostics()
+                }
+            }.show()
+    }
+
+    private companion object {
+        const val DIAGNOSTIC_FILE = "screensaver-diagnostics.txt"
     }
 
     private fun setSlideshowIntervalSeconds(seconds: Int) {

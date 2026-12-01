@@ -19,9 +19,6 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
-import coil.imageLoader
-import coil.request.Disposable
-import coil.request.ImageRequest
 import ca.thedavisons.screensaver.immich.DISCOVERY_TAG
 import ca.thedavisons.screensaver.immich.DiscoveryConfig
 import ca.thedavisons.screensaver.immich.DiscoveryFailure
@@ -36,6 +33,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.random.Random
 
 class MyDreamService : DreamService() {
@@ -53,7 +51,16 @@ class MyDreamService : DreamService() {
     private val discovery = DiscoveryRefresh()
     private var refreshJob: Job? = null
     private var nextRefreshAt = 0L
-    private var failureStreak = 0
+    private var scheduledRefreshMinutes = 0
+    private var seenManualRevision = 0L
+    private var connection = ConnectionRetry()
+    private var recoveryJob: Job? = null
+    private var cacheIndexJob: Job? = null
+    private var cachedAssets = emptySet<String>()
+    private var offlineOrder = OfflineOrder()
+    private var visibleAssets = emptySet<String>()
+    private var incomingAssets = emptySet<String>()
+    private var playbackImages: PlaybackImages? = null
     private val sourceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (ImmichSettingsStore.isDiscoverySourceKey(key) && serviceScope != null) {
             maybeRefreshRemotePhotos(ImmichSettingsStore.discoveryConfig(this))
@@ -69,15 +76,16 @@ class MyDreamService : DreamService() {
     private var currentImageIndex = 0
     private var rotationDatabase: ShuffleDatabase? = null
     private var rotation: ShuffleRotation? = null
-    private var urlsById = emptyMap<String, String>()
+    private var rotationLoad: Job? = null
     private var orderedIds = emptyList<String>()
     private var fixedNextIndex = 0
+    private var fixedPositions = emptyMap<String, Int>()
     private var frameGeneration = 0L
     private var primaryLoadingSince: Long? = null
-    private var primaryRequest: Disposable? = null
-    private var companionRequest: Disposable? = null
+    private var primaryRequest: Job? = null
+    private var companionRequest: Job? = null
     private val prefetched = linkedMapOf<String, Drawable>()
-    private var prefetchRequest: Disposable? = null
+    private var prefetchRequest: Job? = null
     private var prefetchAsset: String? = null
     private var prefetchGeneration = 0L
     private val prefetchFailures = mutableMapOf<String, Long>()
@@ -89,6 +97,20 @@ class MyDreamService : DreamService() {
 
     private val immichRepository = ImmichRepository()
 
+    private val connectionRetryRunnable = Runnable(::retryConnection)
+
+    private fun retryConnection() {
+        if (serviceScope != null && connection.failure != null) {
+            val config = ImmichSettingsStore.discoveryConfig(this)
+            maybeRefreshRemotePhotos(config)
+            recoverConnection(config)
+            if (refreshJob?.isActive == true && recoveryJob?.isActive != true &&
+                SystemClock.elapsedRealtime() >= connection.retryAt) {
+                handler.postDelayed(connectionRetryRunnable, 1_000L)
+            }
+        }
+    }
+
     private val slideshowRunnable = object : Runnable {
 
         override fun run() {
@@ -98,6 +120,9 @@ class MyDreamService : DreamService() {
                 Log.d(TAG, "Frame tick: idx=$currentImageIndex remoteCount=${discovery.urls.size} intervalMs=$intervalMs")
                 val config = ImmichSettingsStore.discoveryConfig(this@MyDreamService)
                 maybeRefreshRemotePhotos(config)
+                indexCache(config)
+                recoverConnection(config)
+                updateConnection(config)
                 val loadingSince = primaryLoadingSince
                 if (loadingSince != null && SystemClock.elapsedRealtime() - loadingSince < 30_000L) return
                 cancelFrame()
@@ -107,14 +132,20 @@ class MyDreamService : DreamService() {
                 if (activeRemoteImages.isNotEmpty()) {
                     if (activeImageView().drawable != null) fallbackBanner.visibility = View.GONE
                     val shuffle = if (config.shuffle) shuffleRotation(config) else null
-                    val asset = if (shuffle != null) shuffle.nextPrimary() else nextFixedAsset()
-                    val apiKey = config.auth?.apiKey.orEmpty()
+                    if (config.shuffle && shuffle == null) return
+                    val offline = localPlayback()
+                    val asset = if (offline) offlineAsset(shuffle, true, visibleAssets + incomingAssets)
+                        else if (shuffle != null) shuffle.nextPrimary() else orderedIds.getOrNull(fixedNextIndex)
                     if (asset != null) displayRemoteImageWithTransition(
                         asset = asset,
                         shuffle = shuffle,
-                        apiKey = apiKey,
+                        config = config,
+                        offline = offline,
                         intervalMs = intervalMs
-                    ) else showRemoteStatus("Waiting for an eligible photograph...")
+                    ) else if (activeImageView().drawable == null) {
+                        showRemoteStatus(if (offline) "Immich unavailable. No eligible cached photographs."
+                            else "Waiting for an eligible photograph...")
+                    }
                 } else if (config.auth != null) {
                     showRemoteStatus(fallbackReason.ifBlank { "No Immich photographs available." })
                 } else {
@@ -194,7 +225,9 @@ class MyDreamService : DreamService() {
 
         setContentView(container)
 
-        serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also {
+            playbackImages = PlaybackImages(applicationContext, it)
+        }
         ImmichSettingsStore.discoveryPreferences(this).registerOnSharedPreferenceChangeListener(sourceListener)
         Log.i(DISCOVERY_TAG, "event=startup appVersion=${BuildConfig.VERSION_NAME} buildCode=${BuildConfig.VERSION_CODE} fallbackCount=${fallbackImages.size}")
         nextRefreshAt = 0L
@@ -214,13 +247,21 @@ class MyDreamService : DreamService() {
 
     private fun stopDiscovery() {
         handler.removeCallbacks(slideshowRunnable)
+        handler.removeCallbacks(connectionRetryRunnable)
         ImmichSettingsStore.discoveryPreferences(this).unregisterOnSharedPreferenceChangeListener(sourceListener)
         serviceScope?.cancel()
         serviceScope = null
+        playbackImages?.close()
+        playbackImages = null
         refreshJob = null
+        recoveryJob = null
+        cacheIndexJob = null
+        cachedAssets = emptySet()
+        discovery.reset()
         clearPrefetch()
         cancelFrame()
         rotation = null
+        rotationLoad = null
         rotationDatabase?.close()
         rotationDatabase = null
     }
@@ -229,21 +270,25 @@ class MyDreamService : DreamService() {
         val scope = serviceScope ?: return
         if (discovery.updateConfig(config)) {
             refreshJob?.cancel()
+            recoveryJob?.cancel()
+            recoveryJob = null
+            handler.removeCallbacks(connectionRetryRunnable)
+            cacheIndexJob?.cancel()
+            cacheIndexJob = null
+            cachedAssets = emptySet()
+            offlineOrder = OfflineOrder()
+            connection = ConnectionRetry()
+            seenManualRevision = config.shuffleScope()?.let { PlaybackDiagnostics.read(it).manualRevision } ?: 0
             clearPrefetch()
             cancelFrame()
+            rotationLoad?.cancel()
+            rotationLoad = null
             rotation = null
-            urlsById = emptyMap()
             orderedIds = emptyList()
             fixedNextIndex = 0
-            for (view in listOf(primaryImageView, secondaryImageView)) {
-                view.animate().withEndAction(null).cancel()
-                view.setImageDrawable(null)
-            }
-            showingPrimaryImage = true
-            resetTransitionState(primaryImageView, 1f)
-            resetTransitionState(secondaryImageView, 0f)
+            fixedPositions = emptyMap()
+            clearDisplayed()
             showRemoteStatus("Loading Immich photos...")
-            failureStreak = 0
             nextRefreshAt = 0L
             fallbackReason = "Loading Immich photos..."
         }
@@ -252,7 +297,39 @@ class MyDreamService : DreamService() {
                 else "No Immich albums selected in app setup."
             return
         }
+        val source = config.shuffleScope() ?: return
+        val manualRevision = PlaybackDiagnostics.read(source).manualRevision
+        if (manualRevision != seenManualRevision && refreshJob?.isActive != true) {
+            seenManualRevision = manualRevision
+            refreshJob = scope.launch {
+                try {
+                    val saved = immichRepository.cached(this@MyDreamService, config) ?: return@launch
+                    val positions = prepareInventory(saved.first)
+                    if (!discovery.restoreNewer(config, saved.second, saved.third)) return@launch
+                    applyInventory(saved.first, positions)
+                    markConnectionSuccess(saved.third)
+                    updateConnection(config)
+                    nextRefreshAt = SystemClock.elapsedRealtime() +
+                        inventoryRefreshDelay(saved.third, System.currentTimeMillis(), config.refreshMinutes)
+                    fillPrefetch(config)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    PlaybackDiagnostics.error(source, "Unable to read refreshed inventory")
+                }
+            }
+            return
+        }
+        if (scheduledRefreshMinutes != config.refreshMinutes && connection.failure == null) {
+            discovery.lastSuccess?.let {
+                nextRefreshAt = SystemClock.elapsedRealtime() +
+                    inventoryRefreshDelay(it, System.currentTimeMillis(), config.refreshMinutes)
+            }
+            scheduledRefreshMinutes = config.refreshMinutes
+        }
         if (SystemClock.elapsedRealtime() < nextRefreshAt) return
+        if (connection.failure != null && (discovery.lastSuccess != null ||
+                SystemClock.elapsedRealtime() < connection.retryAt || recoveryJob?.isActive == true)) return
         val ticket = discovery.begin(config, System.currentTimeMillis()) ?: return
         val started = SystemClock.elapsedRealtime()
         Log.i(DISCOVERY_TAG, "event=refresh_start startMs=${ticket.startedAt} albums=${config.albums.size} active=${discovery.urls.size}")
@@ -261,55 +338,176 @@ class MyDreamService : DreamService() {
                 if (discovery.lastSuccess == null && discovery.urls.isEmpty()) {
                     val cached = try { immichRepository.cached(this@MyDreamService, config) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
                     if (cached != null && config.sameSource(ImmichSettingsStore.discoveryConfig(this@MyDreamService))) {
+                        val positions = prepareInventory(cached.first)
                         discovery.restore(ticket, cached.second, cached.third)
-                        orderedIds = cached.first
-                        urlsById = cached.first.zip(cached.second).toMap()
-                        rotation?.reconcile(orderedIds)
+                        applyInventory(cached.first, positions)
                         fallbackReason = if (cached.first.isEmpty()) "No eligible photographs." else ""
-                        fillPrefetch(config)
+                        cachedAssets = withContext(Dispatchers.IO) { PhotoStorage.cache(applicationContext).assets(source) }
+                        if (cachedAssets.any { it in fixedPositions }) scheduleNextFrame(0)
                         val age = System.currentTimeMillis() - cached.third
-                        val interval = config.refreshMinutes * 60_000L
+                        val delay = inventoryRefreshDelay(cached.third, System.currentTimeMillis(), config.refreshMinutes)
                         Log.i(DISCOVERY_TAG, "event=inventory_restored eligible=${cached.first.size} ageMs=$age")
-                        if (age >= 0 && age < interval) {
-                            nextRefreshAt = SystemClock.elapsedRealtime() + interval - age
+                        if (delay > 0L) {
+                            nextRefreshAt = SystemClock.elapsedRealtime() + delay
                             Log.i(DISCOVERY_TAG, "event=refresh_skipped reason=fresh_cache eligible=${cached.first.size}")
                             return@launch
                         }
                     }
                 }
+                PlaybackDiagnostics.refresh(source, started = true)
                 val (result, urls) = immichRepository.discoverSelectedAlbums(config, shufflePreview = false, context = this@MyDreamService)
                 if (!config.sameSource(ImmichSettingsStore.discoveryConfig(this@MyDreamService))) return@launch
+                val positions = prepareInventory(result.ids)
                 val completedAt = System.currentTimeMillis()
                 if (!discovery.success(ticket, urls, completedAt)) return@launch
-                if (orderedIds != result.ids || urlsById != result.ids.zip(urls).toMap()) {
-                    clearPrefetch()
-                    val nextFixed = orderedIds.getOrNull(fixedNextIndex)
-                    orderedIds = result.ids
-                    urlsById = orderedIds.zip(urls).toMap()
-                    fixedNextIndex = orderedIds.indexOf(nextFixed).coerceAtLeast(0)
-                    rotation?.reconcile(orderedIds)
-                }
+                applyInventory(result.ids, positions)
                 if (urls.isNotEmpty() && currentImageIndex >= urls.size) currentImageIndex = 0
                 fallbackReason = if (urls.isEmpty()) "Immich returned no playable images from selected source." else ""
-                failureStreak = 0
                 nextRefreshAt = SystemClock.elapsedRealtime() + config.refreshMinutes * 60_000L
+                markConnectionSuccess(completedAt)
+                updateConnection(config)
+                PlaybackDiagnostics.refresh(source, false, true, SystemClock.elapsedRealtime() - started)
                 logRefresh(ticket, started, completedAt, "success", "retained=false ${result.summary()}")
                 fillPrefetch(config)
             } catch (e: CancellationException) {
+                if (PlaybackDiagnostics.read(source).loading) PlaybackDiagnostics.refresh(source, false)
                 logRefresh(ticket, started, System.currentTimeMillis(), "cancelled", "")
                 throw e
             } catch (e: Exception) {
                 if (!config.sameSource(ImmichSettingsStore.discoveryConfig(this@MyDreamService))) return@launch
                 val reason = (e as? DiscoveryFailure)?.reason ?: "unexpected_discovery_error"
                 if (!discovery.fail(ticket, reason)) return@launch
-                fallbackReason = "Immich discovery failed ($reason)."
-                failureStreak = (failureStreak + 1).coerceAtMost(5)
-                nextRefreshAt = SystemClock.elapsedRealtime() + (30_000L shl (failureStreak - 1)).coerceAtMost(300_000L)
+                fallbackReason = "Unable to refresh Immich photo inventory."
+                val unavailable = ConnectionRetry.discoveryFailure(reason)
+                if (unavailable != null) {
+                    markConnectionFailure(config, unavailable)
+                    nextRefreshAt = connection.retryAt
+                } else {
+                    nextRefreshAt = SystemClock.elapsedRealtime() + 60_000L
+                }
+                PlaybackDiagnostics.refresh(source, false, false, SystemClock.elapsedRealtime() - started)
                 logRefresh(ticket, started, System.currentTimeMillis(), "failure",
                     "retained=${discovery.lastSuccess != null} reason=${discovery.lastFailure}")
             } finally {
                 discovery.cancel(ticket)
             }
+        }
+    }
+
+    private suspend fun prepareInventory(ids: List<String>): Map<String, Int> =
+        withContext(Dispatchers.IO) { ids.withIndex().associate { it.value to it.index } }
+
+    private fun applyInventory(ids: List<String>, positions: Map<String, Int>) {
+        if (orderedIds == ids) return
+        clearPrefetch()
+        val nextFixed = orderedIds.getOrNull(fixedNextIndex)
+        orderedIds = ids
+        fixedPositions = positions
+        if ((visibleAssets + incomingAssets).any { it !in fixedPositions }) {
+            cancelFrame()
+            clearDisplayed()
+        }
+        fixedNextIndex = positions[nextFixed] ?: 0
+        rotation?.reconcile(ids)
+    }
+
+    private fun clearDisplayed() {
+        visibleAssets = emptySet()
+        incomingAssets = emptySet()
+        for (view in listOf(primaryImageView, secondaryImageView)) {
+            view.animate().withEndAction(null).cancel()
+            view.setImageDrawable(null)
+        }
+        showingPrimaryImage = true
+        resetTransitionState(primaryImageView, 1f)
+        resetTransitionState(secondaryImageView, 0f)
+    }
+
+    private fun indexCache(config: DiscoveryConfig) {
+        val source = config.shuffleScope() ?: return
+        if (cacheIndexJob?.isActive == true) return
+        cacheIndexJob = serviceScope?.launch {
+            cachedAssets = withContext(Dispatchers.IO) { PhotoStorage.cache(applicationContext).assets(source) }
+        }
+    }
+
+    private fun localPlayback(): Boolean =
+        connection.failure != null || connection.lastSuccess == null && cachedAssets.any { it in fixedPositions }
+
+    private fun offlineAsset(shuffle: ShuffleRotation?, primary: Boolean, avoid: Set<String>): String? {
+        val eligible = cachedAssets.filter { it in fixedPositions }
+        val ordered = if (shuffle != null) eligible else eligible.sortedBy {
+            val position = fixedPositions.getValue(it)
+            (position - fixedNextIndex + orderedIds.size) % orderedIds.size
+        }
+        val candidates = if (primary) offlineOrder.candidates(ordered, avoid)
+            else ordered.filterNot { it in avoid }
+        return if (shuffle != null) shuffle.nextOffline(candidates, primary) else candidates.firstOrNull()
+    }
+
+    private fun recoverConnection(config: DiscoveryConfig) {
+        if (!localPlayback() || refreshJob?.isActive == true || recoveryJob?.isActive == true ||
+            SystemClock.elapsedRealtime() < connection.retryAt) return
+        val asset = cachedAssets.firstOrNull { it in fixedPositions } ?: orderedIds.getOrNull(fixedNextIndex)
+        if (asset == null && discovery.lastSuccess == null) return
+        recoveryJob = serviceScope?.launch {
+            try {
+                if (asset == null || connection.failure == null) {
+                    playbackImages?.probe(config) ?: return@launch
+                } else {
+                    val result = requestImage(config, asset, primaryImageView, false, forceNetwork = true)
+                    if (result.failure != null) {
+                        markConnectionFailure(config, result.failure)
+                        return@launch
+                    }
+                    if (!result.serverContact) playbackImages?.probe(config) ?: return@launch
+                }
+                markConnectionSuccess(System.currentTimeMillis())
+                maybeRefreshRemotePhotos(config)
+                if (activeImageView().drawable == null && primaryLoadingSince == null) scheduleNextFrame(0)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val reason = (e as? DiscoveryFailure)?.reason.orEmpty()
+                markConnectionFailure(config,
+                    ConnectionRetry.discoveryFailure(reason) ?: ConnectionRetry.UNAVAILABLE)
+            } finally {
+                if (serviceScope != null && config.sameSource(ImmichSettingsStore.discoveryConfig(this@MyDreamService))) {
+                    updateConnection(config, recovering = false)
+                }
+            }
+        }
+    }
+
+    private fun markConnectionSuccess(wallTime: Long) {
+        connection.succeeded(wallTime)
+        handler.removeCallbacks(connectionRetryRunnable)
+    }
+
+    private fun markConnectionFailure(config: DiscoveryConfig, reason: String) {
+        val now = SystemClock.elapsedRealtime()
+        connection.failed(now, reason)
+        updateConnection(config)
+        handler.removeCallbacks(connectionRetryRunnable)
+        handler.postDelayed(connectionRetryRunnable, connection.retryAt - now)
+    }
+
+    private fun updateConnection(config: DiscoveryConfig, recovering: Boolean = recoveryJob?.isActive == true) {
+        val source = config.shuffleScope() ?: return
+        val state = when {
+            recovering -> "Recovering"
+            connection.failure != null && localPlayback() && (visibleAssets + incomingAssets).isNotEmpty() -> "Offline playback"
+            connection.failure != null -> connection.failure.orEmpty()
+            connection.lastSuccess != null -> "Connected"
+            else -> "Unknown"
+        }
+        PlaybackDiagnostics.connection(source, state, connection.lastSuccess, connection.failure)
+        PlaybackDiagnostics.update(source) {
+            it.copy(replenishment = when {
+                localPlayback() -> "Paused"
+                prefetchAsset != null -> "Replenishing"
+                else -> "Idle"
+            })
         }
     }
 
@@ -382,7 +580,8 @@ class MyDreamService : DreamService() {
     private fun displayRemoteImageWithTransition(
         asset: String,
         shuffle: ShuffleRotation?,
-        apiKey: String,
+        config: DiscoveryConfig,
+        offline: Boolean,
         intervalMs: Long
     ) {
         val nextView = inactiveImageView()
@@ -396,23 +595,23 @@ class MyDreamService : DreamService() {
         nextView.setImageDrawable(null)
         primaryLoadingSince = SystemClock.elapsedRealtime()
         val frame = frameGeneration
-        primaryRequest = loadPrepared(asset, apiKey, nextView, onSuccess = { primaryDrawable ->
+        primaryRequest = loadPrepared(asset, config, offline, nextView, onSuccess = { primaryDrawable ->
                 if (frame == frameGeneration) primaryLoadingSince = null
-                if (frame == frameGeneration && asset in urlsById) {
+                if (frame == frameGeneration && asset in fixedPositions) {
+                    incomingAssets = setOf(asset)
                     nextView.setImageDrawable(primaryDrawable)
                     fallbackBanner.visibility = View.GONE
                     runTransition(previousView, nextView, fadeDuration, intervalMs)
                     // Give a slow successful load a full display interval.
                     scheduleNextFrame(intervalMs)
                     whenVisible(nextView, frame) {
-                        shuffle?.displayed(asset)
-                        shuffle?.let { Log.d(TAG, it.diagnostics()) }
-                        Log.d(TAG, "event=displayed primary=$asset")
+                        recordDisplayed(asset, shuffle, config, offline)
                         if (shouldUseSideBySide(primaryDrawable)) {
-                            val companion = if (shuffle != null) shuffle.nextCompanion()
+                            val companion = if (offline) offlineAsset(shuffle, false, setOf(asset))
+                                else if (shuffle != null) shuffle.nextCompanion()
                                 else orderedIds.getOrNull(fixedNextIndex)?.takeIf { it != asset }
                             if (companion != null) {
-                                loadCompanionIntoView(asset, companion, apiKey, primaryDrawable, nextView, frame, shuffle)
+                                loadCompanionIntoView(asset, companion, config, offline, primaryDrawable, nextView, frame, shuffle)
                                 fillPrefetch(ImmichSettingsStore.discoveryConfig(this))
                             }
                         }
@@ -421,9 +620,13 @@ class MyDreamService : DreamService() {
             }, onError = {
                 if (frame == frameGeneration) {
                     primaryLoadingSince = null
-                    fallbackReason = "Image load failed. Retrying..."
+                    if (!offline && shuffle == null && connection.failure == null &&
+                        orderedIds.getOrNull(fixedNextIndex) == asset) nextFixedAsset()
+                    config.shuffleScope()?.let { PlaybackDiagnostics.error(it, "Unable to load a photograph") }
+                    fallbackReason = if (connection.failure != null) "Immich unavailable. Looking for cached photographs..."
+                        else "Image load failed. Retrying..."
                     if (previousView.drawable == null) showRemoteStatus(fallbackReason)
-                    Log.w(TAG, "event=image_load_failed asset=$asset")
+                    Log.w(TAG, "event=image_load_failed")
                 }
             })
     }
@@ -445,34 +648,52 @@ class MyDreamService : DreamService() {
     private fun loadCompanionIntoView(
         primary: String,
         companion: String,
-        apiKey: String,
+        config: DiscoveryConfig,
+        offline: Boolean,
         primaryDrawable: Drawable,
         targetView: SlideImageView,
         frame: Long,
         shuffle: ShuffleRotation?
     ) {
-        val url = urlsById[companion] ?: return
-        companionRequest = loadPrepared(companion, apiKey, targetView, onSuccess = { drawable ->
-                if (frame == frameGeneration && primary in urlsById && companion in urlsById) {
+        if (companion !in fixedPositions) return
+        companionRequest = loadPrepared(companion, config, offline, targetView, onSuccess = { drawable ->
+                if (frame == frameGeneration && primary in fixedPositions && companion in fixedPositions) {
                     val combined = composeSideBySideBitmap(primaryDrawable, drawable)
                     if (combined != null) {
+                        if (showingPrimaryImage == (targetView === primaryImageView)) {
+                            visibleAssets = setOf(primary, companion)
+                        } else {
+                            incomingAssets = setOf(primary, companion)
+                        }
                         targetView.setImageBitmap(combined)
                         whenVisible(targetView, frame) {
-                            if (shuffle != null) {
-                                shuffle.displayed(primary, companion)
-                                Log.d(TAG, shuffle.diagnostics())
-                            }
-                            else if (orderedIds.getOrNull(fixedNextIndex) == companion) nextFixedAsset()
-                            Log.d(TAG, "event=displayed primary=$primary companion=$companion")
+                            if (!offline && shuffle != null) shuffle.displayed(primary, companion)
+                            else recordDisplayed(companion, shuffle, config, offline, primary)
                         }
                     }
                 }
-            }, onError = { Log.w(TAG, "event=companion_load_failed asset=$companion") })
+            }, onError = { Log.w(TAG, "event=companion_load_failed") })
+    }
+
+    private fun recordDisplayed(asset: String, shuffle: ShuffleRotation?, config: DiscoveryConfig,
+        offline: Boolean, primary: String? = null) {
+        val repeat = offline && (shuffle?.isUsed(asset) ?: offlineOrder.hasPlayed(asset))
+        if (offline) {
+            offlineOrder.displayed(asset)
+            if (primary == null) shuffle?.displayedOffline(asset)
+            else shuffle?.displayedOffline(primary, asset)
+        } else shuffle?.displayed(asset)
+        if (!offline && shuffle == null && orderedIds.getOrNull(fixedNextIndex) == asset) nextFixedAsset()
+        config.shuffleScope()?.let { source ->
+            PlaybackDiagnostics.update(source) {
+                it.copy(offline = offline, repeating = repeat || primary != null && it.repeating)
+            }
+        }
     }
 
     private fun clearPrefetch() {
         prefetchGeneration++
-        prefetchRequest?.dispose()
+        prefetchRequest?.cancel()
         prefetchRequest = null
         prefetchAsset = null
         prefetched.clear()
@@ -481,7 +702,7 @@ class MyDreamService : DreamService() {
 
     private fun fillPrefetch(config: DiscoveryConfig) {
         if (serviceScope == null || config.auth == null || orderedIds.isEmpty()) return
-        if (!config.sameSource(ImmichSettingsStore.discoveryConfig(this))) return
+        if (!config.sameSource(ImmichSettingsStore.discoveryConfig(this)) || localPlayback()) return
         val candidates = if (config.shuffle) shuffleRotation(config)?.upcoming(3).orEmpty()
             else (0 until minOf(3, orderedIds.size)).map { orderedIds[(fixedNextIndex + it) % orderedIds.size] }
         prefetched.keys.retainAll(candidates.toSet())
@@ -489,64 +710,63 @@ class MyDreamService : DreamService() {
         val now = SystemClock.elapsedRealtime()
         prefetchFailures.entries.removeAll { now - it.value >= 30_000L }
         val asset = candidates.firstOrNull { it !in prefetched && it !in prefetchFailures } ?: return
-        val url = urlsById[asset] ?: return
+        if (asset !in fixedPositions) return
         val generation = prefetchGeneration
         prefetchAsset = asset
-        val started = SystemClock.elapsedRealtime()
-        prefetchRequest = loadSlide(url, primaryImageView) {
-            addHeader("x-api-key", config.auth.apiKey)
-            target(onSuccess = { drawable ->
-                if (generation == prefetchGeneration && prefetchAsset == asset) {
-                    prefetchAsset = null
-                    prefetchRequest = null
-                    prefetched[asset] = drawable
-                    Log.d(TAG, "event=prefetch_ready asset=$asset buffered=${prefetched.size} durationMs=${SystemClock.elapsedRealtime() - started}")
-                    handler.post { if (generation == prefetchGeneration) fillPrefetch(config) }
-                }
-            }, onError = {
-                if (generation == prefetchGeneration && prefetchAsset == asset) {
-                    prefetchAsset = null
-                    prefetchRequest = null
-                    prefetchFailures[asset] = SystemClock.elapsedRealtime()
-                    Log.w(TAG, "event=prefetch_failed asset=$asset")
-                    handler.post { if (generation == prefetchGeneration) fillPrefetch(config) }
-                }
-            })
+        prefetchRequest = serviceScope?.launch {
+            val result = requestImage(config, asset, primaryImageView, false)
+            if (generation == prefetchGeneration && prefetchAsset == asset) {
+                prefetchAsset = null
+                prefetchRequest = null
+                acceptImageResult(config, result)
+                val drawable = result.drawable
+                if (drawable != null) prefetched[asset] = drawable
+                else prefetchFailures[asset] = SystemClock.elapsedRealtime()
+                handler.post { if (generation == prefetchGeneration) fillPrefetch(config) }
+            }
         }
     }
 
-    private fun loadPrepared(asset: String, apiKey: String, view: ImageView,
-        onSuccess: (Drawable) -> Unit, onError: () -> Unit): Disposable? {
+    private fun loadPrepared(asset: String, config: DiscoveryConfig, offline: Boolean, view: ImageView,
+        onSuccess: (Drawable) -> Unit, onError: () -> Unit): Job? {
         val ready = prefetched.remove(asset)
         if (ready != null) {
             val frame = frameGeneration
-            Log.d(TAG, "event=prefetch_hit asset=$asset buffered=${prefetched.size}")
+            Log.d(TAG, "event=prefetch_hit buffered=${prefetched.size}")
             handler.post { if (frame == frameGeneration) onSuccess(ready) }
             return null
         }
         if (prefetchAsset == asset) {
             prefetchGeneration++
-            prefetchRequest?.dispose()
+            prefetchRequest?.cancel()
             prefetchRequest = null
             prefetchAsset = null
         }
-        Log.d(TAG, "event=prefetch_miss asset=$asset")
-        return loadSlide(urlsById.getValue(asset), view) {
-            if (apiKey.isNotBlank()) addHeader("x-api-key", apiKey)
-            target(onSuccess = onSuccess, onError = { onError() })
+        return serviceScope?.launch {
+            val result = requestImage(config, asset, view, offline || localPlayback())
+            acceptImageResult(config, result)
+            val drawable = result.drawable
+            if (drawable == null) onError() else onSuccess(drawable)
         }
     }
 
-    private fun loadSlide(url: String, view: ImageView, configure: ImageRequest.Builder.() -> Unit): Disposable {
+    private suspend fun requestImage(config: DiscoveryConfig, asset: String, view: ImageView,
+        localOnly: Boolean, forceNetwork: Boolean = false): PlaybackImages.Load {
         val metrics = resources.displayMetrics
-        val request = ImageRequest.Builder(this)
-            .data(url)
-            .allowHardware(false) // Side-by-side composition uses a software Canvas.
-            .size(view.width.takeIf { it > 0 } ?: metrics.widthPixels,
-                view.height.takeIf { it > 0 } ?: metrics.heightPixels)
-            .apply(configure)
-            .build()
-        return imageLoader.enqueue(request)
+        val images = playbackImages ?: return PlaybackImages.Load(null)
+        return images.load(config, asset,
+            view.width.takeIf { it > 0 } ?: metrics.widthPixels,
+            view.height.takeIf { it > 0 } ?: metrics.heightPixels,
+            localOnly, forceNetwork, visibleAssets + incomingAssets + prefetched.keys)
+    }
+
+    private fun acceptImageResult(config: DiscoveryConfig, result: PlaybackImages.Load) {
+        if (result.serverContact) markConnectionSuccess(System.currentTimeMillis())
+        else if (result.failure != null && connection.failure == null) {
+            markConnectionFailure(config, result.failure)
+        }
+        indexCache(config)
+        updateConnection(config)
     }
 
     private fun whenVisible(view: SlideImageView, frame: Long, displayed: () -> Unit) {
@@ -565,8 +785,8 @@ class MyDreamService : DreamService() {
     private fun cancelFrame() {
         frameGeneration++
         primaryLoadingSince = null
-        primaryRequest?.dispose()
-        companionRequest?.dispose()
+        primaryRequest?.cancel()
+        companionRequest?.cancel()
         primaryRequest = null
         companionRequest = null
         if (::primaryImageView.isInitialized) primaryImageView.afterDraw = null
@@ -850,6 +1070,8 @@ class MyDreamService : DreamService() {
 
     private fun finishTransition(intervalMs: Long) {
         showingPrimaryImage = !showingPrimaryImage
+        visibleAssets = incomingAssets
+        incomingAssets = emptySet()
         inactiveImageView().alpha = 0f
         resetTransitionState(inactiveImageView(), 0f)
         startPhotoMotionOnView(activeImageView(), intervalMs)
@@ -877,11 +1099,25 @@ class MyDreamService : DreamService() {
     private fun shuffleRotation(config: DiscoveryConfig): ShuffleRotation? {
         rotation?.let { return it }
         val key = config.shuffleScope() ?: return null
+        if (rotationLoad?.isActive == true) return null
         val db = rotationDatabase ?: ShuffleDatabase(applicationContext).also { rotationDatabase = it }
-        return ShuffleRotation(db.progress(key)).also {
-            it.reconcile(orderedIds)
-            rotation = it
+        val ids = orderedIds
+        rotationLoad = serviceScope?.launch {
+            try {
+                val loaded = withContext(Dispatchers.IO) {
+                    val saved = ShuffleDatabase(applicationContext).use { it.progress(key).read() }
+                    ShuffleRotation(db.progress(key), saved = saved).apply { reconcile(ids) }
+                }
+                if (ids !== orderedIds) loaded.reconcile(orderedIds)
+                rotation = loaded
+                if (activeImageView().drawable == null) scheduleNextFrame(0)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: android.database.SQLException) {
+                PlaybackDiagnostics.error(key, "Unable to load shuffle progress")
+            }
         }
+        return null
     }
 
     private fun nextFixedAsset(): String? {
