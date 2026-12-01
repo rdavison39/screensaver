@@ -15,18 +15,19 @@ private const val KEY_TRANSITION_MODES = "immich_transition_modes"
 object ImmichSettingsStore {
     internal fun discoveryConfig(context: Context): DiscoveryConfig {
         val settings = loadSlideshowSettings(context)
-        return DiscoveryConfig(loadAuthConfig(context), settings.selectedAlbumIds.toList(), settings.shuffle)
+        return DiscoveryConfig(loadAuthConfig(context), settings.selectedAlbumIds.toList(), settings.shuffle, settings.source, settings.refreshMinutes)
     }
 
     internal fun discoveryPreferences(context: Context) =
         context.getSharedPreferences(IMMICH_PREFS, Context.MODE_PRIVATE)
 
     internal fun isDiscoverySourceKey(key: String?) =
-        key == null || key == KEY_SELECTED_ALBUM_IDS || key == KEY_API_KEY || key == KEY_SERVER_URL
+        key == null || key == "photo_source" || key == KEY_SELECTED_ALBUM_IDS || key == KEY_API_KEY || key == KEY_SERVER_URL
 
     fun saveAuthConfig(context: Context, config: ImmichAuthConfig) {
         context.getSharedPreferences(IMMICH_PREFS, Context.MODE_PRIVATE)
             .edit()
+            .putString("photo_source", loadSlideshowSettings(context).source.name)
             .putString(KEY_SERVER_URL, config.serverUrl.trim())
             .putString(KEY_API_KEY, config.apiKey.trim())
             .apply()
@@ -60,6 +61,8 @@ object ImmichSettingsStore {
 
         context.getSharedPreferences(IMMICH_PREFS, Context.MODE_PRIVATE)
             .edit()
+            .putString("photo_source", settings.source.name)
+            .putInt("refresh_minutes", settings.refreshMinutes)
             .putString(KEY_SELECTED_ALBUM_IDS, serializedAlbums)
             .putBoolean(KEY_SHUFFLE, settings.shuffle)
             .putInt(KEY_INTERVAL_SECONDS, settings.intervalSeconds.coerceIn(2, 120))
@@ -102,7 +105,10 @@ object ImmichSettingsStore {
             selectedAlbumIds = selected,
             shuffle = prefs.getBoolean(KEY_SHUFFLE, true),
             intervalSeconds = prefs.getInt(KEY_INTERVAL_SECONDS, 10).coerceIn(2, 120),
-            enabledTransitions = enabledTransitions
+            enabledTransitions = enabledTransitions,
+            source = PhotoSource.values().firstOrNull { it.name == prefs.getString("photo_source", null) }
+                ?: if (prefs.contains(KEY_SELECTED_ALBUM_IDS) || prefs.contains(KEY_API_KEY)) PhotoSource.ALBUMS else PhotoSource.PEOPLE,
+            refreshMinutes = prefs.getInt("refresh_minutes", 60).takeIf { it in listOf(5,30,60,120) } ?: 60
         )
     }
 }

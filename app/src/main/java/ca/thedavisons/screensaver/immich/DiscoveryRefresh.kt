@@ -29,6 +29,10 @@ internal class DiscoveryRefresh {
         return true
     }
 
+    fun restore(ticket: Ticket, cached: List<String>, savedAt: Long) {
+        if (pending === ticket && lastSuccess == null) { urls = cached; lastSuccess = savedAt }
+    }
+
     fun begin(config: DiscoveryConfig, now: Long): Ticket? {
         if (pending != null || source?.sameSource(config) != true) return null
         return Ticket(config, now).also { pending = it }

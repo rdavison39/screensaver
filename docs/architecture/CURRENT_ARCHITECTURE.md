@@ -58,3 +58,6 @@ Setup lists albums accessible to the configured Immich key, then stores checked 
 No applicable `AGENTS.md` was found. `AI commandments` asks for complete code and prior approval for removals/UI changes. It also contains historical emulator status and advice to avoid editing manifest, dream wiring and emulator configuration. These rules align with Build 001. The historical ADB instructions describe a procedure and are subordinate to the current physical deployment approval rule.
 
 The historical Google Photos brief conflicts with the current Immich-only source decision documented in `docs/immich/requirements.md` and Git commit `2726e28`. The Immich requirements and migration plan describe planned Room metadata, configurable rolling cache, offline playback, prefetch and paging. Those are gaps between plans and implementation. The current app uses private preferences, loader defaults and a one-page discovery path. Prior working-device status is historical evidence. Existing documents remain useful as dated records.
+
+## BUILD_004
+Automatic sources use Immich v3 metadata cursor search. Inventory snapshots use a separate SQLite database keyed by the existing credential-derived source hash, with atomic replacement. Album shuffle scope remains unchanged. Manual refresh uses setup preview.

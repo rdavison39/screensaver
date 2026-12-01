@@ -1,6 +1,7 @@
 package ca.thedavisons.screensaver
 
 import android.os.Bundle
+import ca.thedavisons.screensaver.immich.PhotoSource
 import android.content.SharedPreferences
 import android.text.InputType
 import android.util.TypedValue
@@ -177,7 +178,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val previewButton = Button(this).apply {
-            text = "Preview Photo From Selected Immich Albums"
+            text = "Preview Photo From Selected Source"
             setOnClickListener { previewSelectedImmichSource() }
         }
 
@@ -323,6 +324,36 @@ class MainActivity : AppCompatActivity() {
         content.addView(immichApiKeyInput)
         content.addView(saveImmichSettingsButton)
         content.addView(testImmichConnectionButton)
+        val sourceButton = Button(this).apply {
+            text = "Photo source: ${ImmichSettingsStore.loadSlideshowSettings(this@MainActivity).source.label}"
+            setOnClickListener {
+                val modes = PhotoSource.values()
+                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("Photo source")
+                    .setItems(modes.map { it.label }.toTypedArray()) { _, index ->
+                        val settings = ImmichSettingsStore.loadSlideshowSettings(this@MainActivity)
+                        ImmichSettingsStore.saveSlideshowSettings(this@MainActivity, settings.copy(source = modes[index]))
+                        text = "Photo source: ${modes[index].label}"
+                        refreshStatus()
+                    }.show()
+            }
+        }
+        content.addView(sourceButton)
+        content.addView(Button(this).apply {
+            text = "Refresh interval: ${ImmichSettingsStore.loadSlideshowSettings(this@MainActivity).refreshMinutes} minutes"
+            setOnClickListener {
+                val intervals = listOf(5,30,60,120)
+                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("Refresh interval")
+                    .setItems(intervals.map { "$it minutes" }.toTypedArray()) { _, index ->
+                        val settings = ImmichSettingsStore.loadSlideshowSettings(this@MainActivity)
+                        ImmichSettingsStore.saveSlideshowSettings(this@MainActivity, settings.copy(refreshMinutes = intervals[index]))
+                        text = "Refresh interval: ${intervals[index]} minutes"
+                    }.show()
+            }
+        })
+        content.addView(Button(this).apply {
+            text = "Refresh photo inventory now"
+            setOnClickListener { previewSelectedImmichSource() }
+        })
         content.addView(loadImmichAlbumsButton)
         content.addView(saveImmichAlbumSelectionButton)
         content.addView(immichAlbumListContainer)
@@ -643,17 +674,18 @@ class MainActivity : AppCompatActivity() {
         previewJob = lifecycleScope.launch {
             val config = ImmichSettingsStore.discoveryConfig(this@MainActivity)
             previewSource = config
-            if (config.albums.isEmpty()) {
+            if (!config.hasSelection()) {
                 previewStatusText.text = "Preview: no selected Immich albums yet"
                 previewImage.setImageDrawable(null)
                 previewImage.visibility = View.GONE
                 return@launch
             }
 
-            previewStatusText.text = "Preview: loading from selected Immich albums..."
+            previewStatusText.text = "Inventory refresh in progress..."
+            android.widget.Toast.makeText(this@MainActivity, "Refreshing photo inventory...", android.widget.Toast.LENGTH_SHORT).show()
 
             val urls = try {
-                val (result, images) = immichRepository.discoverSelectedAlbums(config)
+                val (result, images) = immichRepository.discoverSelectedAlbums(config, context = this@MainActivity)
                 Log.i(DISCOVERY_TAG, "event=preview ${result.summary()}")
                 images
             } catch (e: CancellationException) {
@@ -662,7 +694,11 @@ class MainActivity : AppCompatActivity() {
                 if (!config.sameSource(ImmichSettingsStore.discoveryConfig(this@MainActivity))) return@launch
                 val reason = (e as? DiscoveryFailure)?.reason ?: "unexpected_discovery_error"
                 Log.i(DISCOVERY_TAG, "event=preview_failed reason=$reason")
-                previewStatusText.text = "Preview: discovery failed ($reason)"
+                val retained = try { immichRepository.cached(this@MainActivity, config)?.first?.size } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
+                if (!config.sameSource(ImmichSettingsStore.discoveryConfig(this@MainActivity))) return@launch
+                val message = if (retained != null) "Refresh failed; retained $retained photos." else "Refresh failed; no saved inventory verified."
+                previewStatusText.text = message
+                android.widget.Toast.makeText(this@MainActivity, message, android.widget.Toast.LENGTH_LONG).show()
                 previewImage.dispose()
                 previewImage.setImageDrawable(null)
                 previewImage.visibility = View.GONE
@@ -679,6 +715,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             previewStatusText.text = "Preview: loaded ${urls.size} photo(s), showing first"
+            android.widget.Toast.makeText(this@MainActivity, "Inventory refreshed: ${urls.size} photos", android.widget.Toast.LENGTH_LONG).show()
             previewImage.visibility = View.VISIBLE
             val apiKey = config.auth?.apiKey.orEmpty()
             if (apiKey.isNotBlank()) {

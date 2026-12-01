@@ -12,9 +12,12 @@ internal const val DISCOVERY_TAG = "ScreenSaverDiscovery"
 internal data class DiscoveryConfig(
     val auth: ImmichAuthConfig?,
     val albums: List<String>,
-    val shuffle: Boolean
+    val shuffle: Boolean,
+    val source: PhotoSource = PhotoSource.ALBUMS,
+    val refreshMinutes: Int = 60
 ) {
-    fun sameSource(other: DiscoveryConfig) = auth == other.auth && albums.toSet() == other.albums.toSet()
+    fun hasSelection() = source != PhotoSource.ALBUMS || albums.isNotEmpty()
+    fun sameSource(other: DiscoveryConfig) = auth == other.auth && source == other.source && (source != PhotoSource.ALBUMS || albums.toSet() == other.albums.toSet())
 }
 
 internal class DiscoveryFailure(val reason: String) : Exception(reason)

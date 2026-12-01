@@ -58,16 +58,25 @@ class ImmichRepository(
         images.shuffled(Random(System.currentTimeMillis()))
     }
 
+    internal suspend fun cached(context: Context, config: DiscoveryConfig): Triple<List<String>, List<String>, Long>? = withContext(Dispatchers.IO) {
+        val auth = config.auth ?: return@withContext null
+        InventoryDatabase(context.applicationContext).use { db ->
+            db.read(config)?.let { snapshot -> Triple(snapshot.ids, snapshot.ids.map { apiClient.buildOriginalUrl(auth, it) }, snapshot.savedAt) }
+        }
+    }
+
     internal suspend fun discoverSelectedAlbums(
         config: DiscoveryConfig,
-        shufflePreview: Boolean = config.shuffle
+        shufflePreview: Boolean = config.shuffle,
+        context: Context? = null
     ): Pair<DiscoveryResult, List<String>> =
         withContext(Dispatchers.IO) {
             val auth = config.auth ?: throw DiscoveryFailure("not_configured")
-            val discovery = AlbumDiscovery(
+            val discovery = if (config.source != PhotoSource.ALBUMS) MetadataDiscovery { path, body -> apiClient.requestDiscovery(auth, path, body) }.discover(config.source) else AlbumDiscovery(
                 request = { path, body -> apiClient.requestDiscovery(auth, path, body) },
                 log = { Log.i(DISCOVERY_TAG, it) }
             ).discover(config.albums)
+            if (context != null) InventoryDatabase(context.applicationContext).use { it.replace(config, discovery.ids) }
             val urls = discovery.ids.map { apiClient.buildOriginalUrl(auth, it) }
             discovery to if (shufflePreview && urls.size > 1) {
                 urls.shuffled(Random(System.currentTimeMillis()))

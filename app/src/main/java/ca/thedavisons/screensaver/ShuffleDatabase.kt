@@ -72,6 +72,7 @@ internal fun DiscoveryConfig.shuffleScope(): String? {
     add(auth.serverUrl)
     // The API key identifies the configured account without storing the credential.
     add(auth.apiKey)
-    albums.distinct().sorted().forEach(::add)
+    if (source == ca.thedavisons.screensaver.immich.PhotoSource.ALBUMS) albums.distinct().sorted().forEach(::add)
+    else add("source:${source.name}")
     return digest.digest().joinToString("") { "%02x".format(it) }
 }

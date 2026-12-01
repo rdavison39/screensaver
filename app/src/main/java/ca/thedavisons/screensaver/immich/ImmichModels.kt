@@ -48,9 +48,13 @@ enum class SlideshowTransitionMode(
     }
 }
 
+enum class PhotoSource(val label: String) { PEOPLE("Photographs containing people"), ALL("All photographs"), ALBUMS("Selected Immich albums") }
+
 data class ImmichSlideshowSettings(
     val selectedAlbumIds: Set<String>,
     val shuffle: Boolean,
     val intervalSeconds: Int,
-    val enabledTransitions: Set<SlideshowTransitionMode> = SlideshowTransitionMode.values().toSet()
+    val enabledTransitions: Set<SlideshowTransitionMode> = SlideshowTransitionMode.values().toSet(),
+    val source: PhotoSource = PhotoSource.ALBUMS,
+    val refreshMinutes: Int = 60
 )

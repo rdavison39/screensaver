@@ -12,3 +12,15 @@
 10. Report acceptance criteria individually. Distinguish verified results, assumptions, and unverified or unexecuted tests.
 11. Stop after the authorized build and present the results. Begin the next build only with approval.
 12. Provide complete changes rather than requiring manual assembly of partial code snippets. The historical `AI commandments` and device readme record earlier milestones and setup procedures.
+
+## Risk-Based Testing and Emulator Usage
+
+- Run compilation and targeted automated tests for each build.
+- Run full regression tests for major changes and final acceptance.
+- Limit Android TV emulator smoke tests to 2-3 minutes where practical.
+- Shut down the emulator when testing is complete.
+- Perform extended playback, scheduled refresh, memory and performance testing on the physical Sony Bravia.
+- Defer emulator-specific graphics troubleshooting unless it blocks development.
+- Record deferred tests explicitly. Never report unexecuted tests as passed.
+- Whenever providing instructions requiring the ScreenSaver settings screen, include standalone PowerShell ADB commands to open MainActivity.
+- Begin all PowerShell command blocks with Clear-Host.

@@ -247,7 +247,7 @@ class MyDreamService : DreamService() {
             nextRefreshAt = 0L
             fallbackReason = "Loading Immich photos..."
         }
-        if (config.auth == null || config.albums.isEmpty()) {
+        if (config.auth == null || !config.hasSelection()) {
             fallbackReason = if (config.auth == null) "Immich is not configured in app setup."
                 else "No Immich albums selected in app setup."
             return
@@ -258,7 +258,26 @@ class MyDreamService : DreamService() {
         Log.i(DISCOVERY_TAG, "event=refresh_start startMs=${ticket.startedAt} albums=${config.albums.size} active=${discovery.urls.size}")
         refreshJob = scope.launch {
             try {
-                val (result, urls) = immichRepository.discoverSelectedAlbums(config, shufflePreview = false)
+                if (discovery.lastSuccess == null && discovery.urls.isEmpty()) {
+                    val cached = try { immichRepository.cached(this@MyDreamService, config) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                    if (cached != null && config.sameSource(ImmichSettingsStore.discoveryConfig(this@MyDreamService))) {
+                        discovery.restore(ticket, cached.second, cached.third)
+                        orderedIds = cached.first
+                        urlsById = cached.first.zip(cached.second).toMap()
+                        rotation?.reconcile(orderedIds)
+                        fallbackReason = if (cached.first.isEmpty()) "No eligible photographs." else ""
+                        fillPrefetch(config)
+                        val age = System.currentTimeMillis() - cached.third
+                        val interval = config.refreshMinutes * 60_000L
+                        Log.i(DISCOVERY_TAG, "event=inventory_restored eligible=${cached.first.size} ageMs=$age")
+                        if (age >= 0 && age < interval) {
+                            nextRefreshAt = SystemClock.elapsedRealtime() + interval - age
+                            Log.i(DISCOVERY_TAG, "event=refresh_skipped reason=fresh_cache eligible=${cached.first.size}")
+                            return@launch
+                        }
+                    }
+                }
+                val (result, urls) = immichRepository.discoverSelectedAlbums(config, shufflePreview = false, context = this@MyDreamService)
                 if (!config.sameSource(ImmichSettingsStore.discoveryConfig(this@MyDreamService))) return@launch
                 val completedAt = System.currentTimeMillis()
                 if (!discovery.success(ticket, urls, completedAt)) return@launch
@@ -271,9 +290,9 @@ class MyDreamService : DreamService() {
                     rotation?.reconcile(orderedIds)
                 }
                 if (urls.isNotEmpty() && currentImageIndex >= urls.size) currentImageIndex = 0
-                fallbackReason = if (urls.isEmpty()) "Immich returned no playable images from selected albums." else ""
+                fallbackReason = if (urls.isEmpty()) "Immich returned no playable images from selected source." else ""
                 failureStreak = 0
-                nextRefreshAt = SystemClock.elapsedRealtime() + 300_000L
+                nextRefreshAt = SystemClock.elapsedRealtime() + config.refreshMinutes * 60_000L
                 logRefresh(ticket, started, completedAt, "success", "retained=false ${result.summary()}")
                 fillPrefetch(config)
             } catch (e: CancellationException) {
