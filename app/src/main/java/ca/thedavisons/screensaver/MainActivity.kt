@@ -1,8 +1,10 @@
 package ca.thedavisons.screensaver
 
 import android.os.Bundle
+import android.content.SharedPreferences
 import android.text.InputType
 import android.util.TypedValue
+import android.util.Log
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
@@ -14,14 +16,34 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import ca.thedavisons.screensaver.immich.ImmichAuthConfig
+import ca.thedavisons.screensaver.immich.DISCOVERY_TAG
+import ca.thedavisons.screensaver.immich.DiscoveryConfig
+import ca.thedavisons.screensaver.immich.DiscoveryFailure
 import ca.thedavisons.screensaver.immich.ImmichAlbum
 import ca.thedavisons.screensaver.immich.ImmichRepository
 import ca.thedavisons.screensaver.immich.ImmichSettingsStore
 import ca.thedavisons.screensaver.immich.SlideshowTransitionMode
 import coil.load
+import coil.dispose
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
+    private var previewJob: Job? = null
+    private var previewSource: DiscoveryConfig? = null
+    private val previewSourceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (ImmichSettingsStore.isDiscoverySourceKey(key) &&
+            previewSource?.sameSource(ImmichSettingsStore.discoveryConfig(this)) == false
+        ) {
+            previewJob?.cancel()
+            previewSource = null
+            previewImage.dispose()
+            previewImage.setImageDrawable(null)
+            previewImage.visibility = View.GONE
+            previewStatusText.text = "Preview: source changed"
+        }
+    }
 
     private lateinit var statusText: TextView
     private lateinit var playbackSettingsText: TextView
@@ -47,6 +69,13 @@ class MainActivity : AppCompatActivity() {
 
         setContentView(createContentView())
         refreshStatus()
+        ImmichSettingsStore.discoveryPreferences(this).registerOnSharedPreferenceChangeListener(previewSourceListener)
+        Log.i(DISCOVERY_TAG, "event=startup component=setup appVersion=${BuildConfig.VERSION_NAME} buildCode=${BuildConfig.VERSION_CODE}")
+    }
+
+    override fun onDestroy() {
+        ImmichSettingsStore.discoveryPreferences(this).unregisterOnSharedPreferenceChangeListener(previewSourceListener)
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -610,9 +639,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun previewSelectedImmichSource() {
-        lifecycleScope.launch {
-            val settings = ImmichSettingsStore.loadSlideshowSettings(this@MainActivity)
-            if (settings.selectedAlbumIds.isEmpty()) {
+        previewJob?.cancel()
+        previewJob = lifecycleScope.launch {
+            val config = ImmichSettingsStore.discoveryConfig(this@MainActivity)
+            previewSource = config
+            if (config.albums.isEmpty()) {
                 previewStatusText.text = "Preview: no selected Immich albums yet"
                 previewImage.setImageDrawable(null)
                 previewImage.visibility = View.GONE
@@ -621,10 +652,23 @@ class MainActivity : AppCompatActivity() {
 
             previewStatusText.text = "Preview: loading from selected Immich albums..."
 
-            val urls = immichRepository.fetchSelectedAlbumSlideshowUrls(
-                context = this@MainActivity,
-                useShuffle = settings.shuffle
-            )
+            val urls = try {
+                val (result, images) = immichRepository.discoverSelectedAlbums(config)
+                Log.i(DISCOVERY_TAG, "event=preview ${result.summary()}")
+                images
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!config.sameSource(ImmichSettingsStore.discoveryConfig(this@MainActivity))) return@launch
+                val reason = (e as? DiscoveryFailure)?.reason ?: "unexpected_discovery_error"
+                Log.i(DISCOVERY_TAG, "event=preview_failed reason=$reason")
+                previewStatusText.text = "Preview: discovery failed ($reason)"
+                previewImage.dispose()
+                previewImage.setImageDrawable(null)
+                previewImage.visibility = View.GONE
+                return@launch
+            }
+            if (!config.sameSource(ImmichSettingsStore.discoveryConfig(this@MainActivity))) return@launch
             val firstUrl = urls.firstOrNull()
 
             if (firstUrl.isNullOrBlank()) {
@@ -636,7 +680,7 @@ class MainActivity : AppCompatActivity() {
 
             previewStatusText.text = "Preview: loaded ${urls.size} photo(s), showing first"
             previewImage.visibility = View.VISIBLE
-            val apiKey = ImmichSettingsStore.loadAuthConfig(this@MainActivity)?.apiKey.orEmpty()
+            val apiKey = config.auth?.apiKey.orEmpty()
             if (apiKey.isNotBlank()) {
                 previewImage.load(firstUrl) {
                     addHeader("x-api-key", apiKey)

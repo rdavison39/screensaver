@@ -1,0 +1,14 @@
+# ScreenSaver development rules
+
+1. Obtain explicit approval before removing, disabling or deprecating functionality or changing the UI.
+2. Implement only approved build requirements. Keep changes focused and avoid unnecessary architecture or dependency changes.
+3. Preserve compatibility with the Sony Bravia television and Android TV emulator.
+4. Add appropriate automated tests for all functional changes. Run applicable regressions before and after implementation.
+5. Keep credentials, API keys, tokens and sensitive URLs out of logs, documentation and shared output.
+6. Obtain explicit approval before deploying to a physical device, committing or pushing.
+7. Preserve unrelated worktree changes and backward compatibility with existing settings unless explicitly authorized otherwise.
+8. Preserve slideshow modes, rendering, companion photos, album selection, timing and configuration options.
+9. Maintain version-controlled requirements, architecture and investigation records. Give each implementation build an identifiable application version and build number.
+10. Report acceptance criteria individually. Distinguish verified results, assumptions, and unverified or unexecuted tests.
+11. Stop after the authorized build and present the results. Begin the next build only with approval.
+12. Provide complete changes rather than requiring manual assembly of partial code snippets. The historical `AI commandments` and device readme record earlier milestones and setup procedures.

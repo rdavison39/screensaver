@@ -1,0 +1,5 @@
+# SPRINT_003_BUILD_003A — Playback correction
+Approved scope: FIX-001 through FIX-008. Version 2.0.1, code 12.
+Configured Immich playback must never display bundled samples. Show a loading/status message until a remote image is available; retain current image during loading or failure; transition only after successful decoding; clear images on source change; preserve shuffle, companion, transitions and settings; log displayed asset IDs only (no URLs or credentials). Unconfigured sample playback remains available.
+Implementation: primary loads may span multiple ticks, with a 30-second cancellation threshold checked on ticks. Successful loads restart the display interval. Companion handling remains asynchronous. Existing database and selection code unchanged.
+Acceptance: run existing unit and instrumentation tests; emulator startup, album-only playback, slow/failure retention and source switching; check displayed IDs and shuffle cycles. Android compilation and device tests not executed in packaging environment. No physical deployment, commit or push authorized.

@@ -1,0 +1,2 @@
+# BUILD_003C — 2.0.3 (14)
+Approved: aspect-preserving split panels, black borders, bounded steady-state motion, single pending playback callback, shuffle progress diagnostics. Preserve existing transitions (temporary clipping during animated entry/exit is possible), source settings, persistence and prefetch. Session cycle counter is not persisted; used progress is. No server changes. Acceptance: compile, existing unit tests plus layout tests, emulator visual test and log review across multiple complete cycles. No claim of Android runtime verification before local tests.

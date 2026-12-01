@@ -13,6 +13,16 @@ private const val KEY_TRANSITION_MODE = "immich_transition_mode"
 private const val KEY_TRANSITION_MODES = "immich_transition_modes"
 
 object ImmichSettingsStore {
+    internal fun discoveryConfig(context: Context): DiscoveryConfig {
+        val settings = loadSlideshowSettings(context)
+        return DiscoveryConfig(loadAuthConfig(context), settings.selectedAlbumIds.toList(), settings.shuffle)
+    }
+
+    internal fun discoveryPreferences(context: Context) =
+        context.getSharedPreferences(IMMICH_PREFS, Context.MODE_PRIVATE)
+
+    internal fun isDiscoverySourceKey(key: String?) =
+        key == null || key == KEY_SELECTED_ALBUM_IDS || key == KEY_API_KEY || key == KEY_SERVER_URL
 
     fun saveAuthConfig(context: Context, config: ImmichAuthConfig) {
         context.getSharedPreferences(IMMICH_PREFS, Context.MODE_PRIVATE)

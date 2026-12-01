@@ -1,0 +1,110 @@
+package ca.thedavisons.screensaver
+
+import kotlin.random.Random
+
+internal data class ShuffleProgress(val used: Set<String>, val lastFrame: List<String>)
+
+internal interface ShuffleProgressStore {
+    fun read(): ShuffleProgress
+    fun beginCycle()
+    fun record(newlyUsed: Set<String>, frame: List<String>)
+}
+
+// One rotation belongs to one source and is used by the dream's main looper.
+internal class ShuffleRotation(
+    private val store: ShuffleProgressStore,
+    private val random: Random = Random.Default
+) {
+    private val saved = store.read()
+    private val used = saved.used.toMutableSet()
+    private var lastFrame = saved.lastFrame
+    private var eligible = emptySet<String>()
+    private val remaining = ArrayDeque<String>()
+    private val reserved = mutableSetOf<String>()
+    private val unsuccessfulAttempts = mutableMapOf<String, Int>()
+    private var boundaryFrame = emptyList<String>()
+    private var cycle = 0
+
+    fun diagnostics(): String = "event=shuffle_progress sessionCycle=$cycle eligible=${eligible.size} used=${used.count { it in eligible }} remaining=${remaining.size} reserved=${reserved.count { it !in used }}"
+
+    fun reconcile(ids: Collection<String>) {
+        val replacement = ids.toSet()
+        if (eligible == replacement) return
+        eligible = replacement
+        unsuccessfulAttempts.keys.retainAll(replacement)
+        refill()
+    }
+
+    // Read-only lookahead: never reserve or consume shuffle progress.
+    fun upcoming(limit: Int): List<String> = remaining.take(limit.coerceAtLeast(0))
+
+    fun nextPrimary(): String? {
+        finishFrame()
+        boundaryFrame = emptyList()
+        if (remaining.isEmpty() && eligible.isNotEmpty()) {
+            store.beginCycle()
+            cycle++
+            used.clear()
+            unsuccessfulAttempts.clear()
+            refill()
+            boundaryFrame = lastFrame
+        } else if (used.isEmpty()) {
+            // An interrupted rollover can leave an empty used set and a saved prior frame.
+            boundaryFrame = lastFrame
+        }
+        return reserve(avoid = boundaryFrame)
+    }
+
+    fun nextCompanion(): String? {
+        if (boundaryFrame.isNotEmpty() && remaining.size <= boundaryFrame.size &&
+            remaining.all { it in boundaryFrame }
+        ) return null
+        return reserve(avoid = boundaryFrame)
+    }
+
+    fun displayed(vararg ids: String) {
+        if (ids.any { it !in reserved || it !in eligible }) return
+        val newlyUsed = ids.filterNot { it in used }.toSet()
+        if (newlyUsed.isEmpty()) return
+        val frame = ids.toList()
+        store.record(newlyUsed, frame)
+        used.addAll(newlyUsed)
+        lastFrame = frame
+    }
+
+    private fun finishFrame() {
+        for (id in reserved) {
+            if (id !in eligible || id in used) continue
+            val attempts = (unsuccessfulAttempts[id] ?: 0) + 1
+            unsuccessfulAttempts[id] = attempts
+            // A broken image must not strand the rotation after all others have appeared.
+            // It remains unused and becomes selectable again in the next cycle.
+            if (attempts < ATTEMPTS_PER_CYCLE) remaining.addLast(id)
+        }
+        reserved.clear()
+    }
+
+    private fun refill() {
+        remaining.clear()
+        remaining.addAll(eligible.filterNot {
+            it in used || it in reserved || (unsuccessfulAttempts[it] ?: 0) >= ATTEMPTS_PER_CYCLE
+        }.shuffled(random))
+    }
+
+    private fun reserve(avoid: List<String>): String? {
+        if (remaining.isEmpty()) return null
+        // At most the two assets from the prior frame can be moved aside.
+        val deferred = mutableListOf<String>()
+        while (remaining.size > 1 && remaining.first() in avoid) {
+            deferred.add(remaining.removeFirst())
+        }
+        val id = remaining.removeFirst()
+        for (old in deferred.asReversed()) remaining.addFirst(old)
+        reserved.add(id)
+        return id
+    }
+
+    private companion object {
+        const val ATTEMPTS_PER_CYCLE = 2
+    }
+}

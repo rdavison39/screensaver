@@ -5,9 +5,12 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.RectF
+import android.graphics.drawable.Drawable
 import android.view.animation.LinearInterpolator
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.content.SharedPreferences
 import android.service.dreams.DreamService
 import android.util.Log
 import android.util.TypedValue
@@ -16,7 +19,13 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
-import coil.load
+import coil.imageLoader
+import coil.request.Disposable
+import coil.request.ImageRequest
+import ca.thedavisons.screensaver.immich.DISCOVERY_TAG
+import ca.thedavisons.screensaver.immich.DiscoveryConfig
+import ca.thedavisons.screensaver.immich.DiscoveryFailure
+import ca.thedavisons.screensaver.immich.DiscoveryRefresh
 import ca.thedavisons.screensaver.immich.ImmichRepository
 import ca.thedavisons.screensaver.immich.ImmichSettingsStore
 import ca.thedavisons.screensaver.immich.SlideshowTransitionMode
@@ -24,6 +33,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.random.Random
 
@@ -33,12 +44,21 @@ class MyDreamService : DreamService() {
         const val TAG = "MyDreamService"
     }
 
-    private lateinit var primaryImageView: ImageView
-    private lateinit var secondaryImageView: ImageView
+    private lateinit var primaryImageView: SlideImageView
+    private lateinit var secondaryImageView: SlideImageView
     private lateinit var fallbackBanner: TextView
 
     private val handler = Handler(Looper.getMainLooper())
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var serviceScope: CoroutineScope? = null
+    private val discovery = DiscoveryRefresh()
+    private var refreshJob: Job? = null
+    private var nextRefreshAt = 0L
+    private var failureStreak = 0
+    private val sourceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (ImmichSettingsStore.isDiscoverySourceKey(key) && serviceScope != null) {
+            maybeRefreshRemotePhotos(ImmichSettingsStore.discoveryConfig(this))
+        }
+    }
 
     private val fallbackImages = listOf(
         R.drawable.photo1,
@@ -47,18 +67,24 @@ class MyDreamService : DreamService() {
     )
 
     private var currentImageIndex = 0
-    @Volatile
-    private var indexedImageUrls: List<String> = emptyList()
-    private val recentRemoteImageUrls = ArrayDeque<String>()
+    private var rotationDatabase: ShuffleDatabase? = null
+    private var rotation: ShuffleRotation? = null
+    private var urlsById = emptyMap<String, String>()
+    private var orderedIds = emptyList<String>()
+    private var fixedNextIndex = 0
+    private var frameGeneration = 0L
+    private var primaryLoadingSince: Long? = null
+    private var primaryRequest: Disposable? = null
+    private var companionRequest: Disposable? = null
+    private val prefetched = linkedMapOf<String, Drawable>()
+    private var prefetchRequest: Disposable? = null
+    private var prefetchAsset: String? = null
+    private var prefetchGeneration = 0L
+    private val prefetchFailures = mutableMapOf<String, Long>()
     private var lastTransitionMode: SlideshowTransitionMode? = null
     private val slideshowRandom = Random(System.currentTimeMillis())
     @Volatile
     private var fallbackReason: String = "Loading Immich photos..."
-    private var lastLatestSyncTimeMs = 0L
-    private var lastExpansionSyncTimeMs = 0L
-    private var lastEmptyRetryTimeMs = 0L
-    @Volatile
-    private var syncInProgress = false
     private var showingPrimaryImage = true
 
     private val immichRepository = ImmichRepository()
@@ -69,23 +95,28 @@ class MyDreamService : DreamService() {
             val intervalMs = intervalSecondsForSlide()
 
             try {
-                Log.d(TAG, "Frame tick: idx=$currentImageIndex remoteCount=${indexedImageUrls.size} intervalMs=$intervalMs")
-                maybeRefreshRemotePhotos()
+                Log.d(TAG, "Frame tick: idx=$currentImageIndex remoteCount=${discovery.urls.size} intervalMs=$intervalMs")
+                val config = ImmichSettingsStore.discoveryConfig(this@MyDreamService)
+                maybeRefreshRemotePhotos(config)
+                val loadingSince = primaryLoadingSince
+                if (loadingSince != null && SystemClock.elapsedRealtime() - loadingSince < 30_000L) return
+                cancelFrame()
 
-                val activeRemoteImages = indexedImageUrls
+                val activeRemoteImages = discovery.urls
 
                 if (activeRemoteImages.isNotEmpty()) {
-                    fallbackBanner.visibility = View.GONE
-                    val (imageUrl, companionUrl) = pickNextRemoteImageUrls(activeRemoteImages)
-                    val fallbackResId = fallbackImages[currentImageIndex % fallbackImages.size]
-                    val apiKey = ImmichSettingsStore.loadAuthConfig(this@MyDreamService)?.apiKey.orEmpty()
-                    displayRemoteImageWithTransition(
-                        imageUrl = imageUrl,
-                        companionUrl = companionUrl,
-                        fallbackResId = fallbackResId,
+                    if (activeImageView().drawable != null) fallbackBanner.visibility = View.GONE
+                    val shuffle = if (config.shuffle) shuffleRotation(config) else null
+                    val asset = if (shuffle != null) shuffle.nextPrimary() else nextFixedAsset()
+                    val apiKey = config.auth?.apiKey.orEmpty()
+                    if (asset != null) displayRemoteImageWithTransition(
+                        asset = asset,
+                        shuffle = shuffle,
                         apiKey = apiKey,
                         intervalMs = intervalMs
-                    )
+                    ) else showRemoteStatus("Waiting for an eligible photograph...")
+                } else if (config.auth != null) {
+                    showRemoteStatus(fallbackReason.ifBlank { "No Immich photographs available." })
                 } else {
                     fallbackBanner.visibility = View.VISIBLE
                     fallbackBanner.text = "FALLBACK MODE\nReason: $fallbackReason"
@@ -97,16 +128,22 @@ class MyDreamService : DreamService() {
                     )
                 }
 
+                fillPrefetch(config)
                 currentImageIndex += 1
             } catch (t: Throwable) {
-                Log.e(TAG, "Slideshow frame failed", t)
+                Log.e(TAG, "Slideshow frame failed")
                 fallbackBanner.visibility = View.VISIBLE
-                fallbackBanner.text = "FALLBACK MODE\nReason: ${t.message ?: fallbackReason}"
+                fallbackBanner.text = "Unable to display frame."
                 currentImageIndex += 1
             } finally {
-                handler.postDelayed(this, intervalMs)
+                scheduleNextFrame(intervalMs)
             }
         }
+    }
+
+    private fun scheduleNextFrame(delayMs: Long) {
+        handler.removeCallbacks(slideshowRunnable)
+        if (serviceScope != null) handler.postDelayed(slideshowRunnable, delayMs)
     }
 
     override fun onAttachedToWindow() {
@@ -125,7 +162,7 @@ class MyDreamService : DreamService() {
             setBackgroundColor(Color.parseColor("#B3000000"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             setPadding(dp(16), dp(12), dp(16), dp(12))
-            text = "FALLBACK MODE\nReason: $fallbackReason"
+            text = fallbackReason
             gravity = Gravity.START
         }
 
@@ -157,116 +194,111 @@ class MyDreamService : DreamService() {
 
         setContentView(container)
 
-        refreshRemotePhotos(
-            includeLatestPage = true,
-            additionalPages = 8,
-            force = true
-        )
+        serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        ImmichSettingsStore.discoveryPreferences(this).registerOnSharedPreferenceChangeListener(sourceListener)
+        Log.i(DISCOVERY_TAG, "event=startup appVersion=${BuildConfig.VERSION_NAME} buildCode=${BuildConfig.VERSION_CODE} fallbackCount=${fallbackImages.size}")
+        nextRefreshAt = 0L
         slideshowRunnable.run()
     }
 
     override fun onDreamingStopped() {
-
         super.onDreamingStopped()
         Log.d(TAG, "onDreamingStopped")
+        stopDiscovery()
+    }
 
+    override fun onDetachedFromWindow() {
+        stopDiscovery()
+        super.onDetachedFromWindow()
+    }
+
+    private fun stopDiscovery() {
         handler.removeCallbacks(slideshowRunnable)
-        serviceScope.cancel()
+        ImmichSettingsStore.discoveryPreferences(this).unregisterOnSharedPreferenceChangeListener(sourceListener)
+        serviceScope?.cancel()
+        serviceScope = null
+        refreshJob = null
+        clearPrefetch()
+        cancelFrame()
+        rotation = null
+        rotationDatabase?.close()
+        rotationDatabase = null
     }
 
-    private fun maybeRefreshRemotePhotos() {
-        val now = System.currentTimeMillis()
-        val emptyRetryIntervalMs = 30L * 1000L
-        val latestRefreshIntervalMs = 60L * 60L * 1000L
-        val expansionIntervalMs = 5L * 60L * 1000L
-
-        if (indexedImageUrls.isEmpty()) {
-            if (now - lastEmptyRetryTimeMs >= emptyRetryIntervalMs) {
-                lastEmptyRetryTimeMs = now
-                refreshRemotePhotos(
-                    includeLatestPage = true,
-                    additionalPages = 2,
-                    force = false
-                )
+    private fun maybeRefreshRemotePhotos(config: DiscoveryConfig) {
+        val scope = serviceScope ?: return
+        if (discovery.updateConfig(config)) {
+            refreshJob?.cancel()
+            clearPrefetch()
+            cancelFrame()
+            rotation = null
+            urlsById = emptyMap()
+            orderedIds = emptyList()
+            fixedNextIndex = 0
+            for (view in listOf(primaryImageView, secondaryImageView)) {
+                view.animate().withEndAction(null).cancel()
+                view.setImageDrawable(null)
             }
+            showingPrimaryImage = true
+            resetTransitionState(primaryImageView, 1f)
+            resetTransitionState(secondaryImageView, 0f)
+            showRemoteStatus("Loading Immich photos...")
+            failureStreak = 0
+            nextRefreshAt = 0L
+            fallbackReason = "Loading Immich photos..."
+        }
+        if (config.auth == null || config.albums.isEmpty()) {
+            fallbackReason = if (config.auth == null) "Immich is not configured in app setup."
+                else "No Immich albums selected in app setup."
             return
         }
-
-        if (now - lastLatestSyncTimeMs >= latestRefreshIntervalMs) {
-            refreshRemotePhotos(
-                includeLatestPage = true,
-                additionalPages = 2,
-                force = false
-            )
-            return
-        }
-
-        if (now - lastExpansionSyncTimeMs >= expansionIntervalMs) {
-            refreshRemotePhotos(
-                includeLatestPage = false,
-                additionalPages = 3,
-                force = false
-            )
-        }
-    }
-
-    private fun refreshRemotePhotos(
-        includeLatestPage: Boolean,
-        additionalPages: Int,
-        force: Boolean
-    ) {
-        if (syncInProgress) {
-            return
-        }
-
-        syncInProgress = true
-
-        serviceScope.launch {
+        if (SystemClock.elapsedRealtime() < nextRefreshAt) return
+        val ticket = discovery.begin(config, System.currentTimeMillis()) ?: return
+        val started = SystemClock.elapsedRealtime()
+        Log.i(DISCOVERY_TAG, "event=refresh_start startMs=${ticket.startedAt} albums=${config.albums.size} active=${discovery.urls.size}")
+        refreshJob = scope.launch {
             try {
-                val immichSelection = ImmichSettingsStore.loadSlideshowSettings(this@MyDreamService)
-                val hasImmichConfigured = immichRepository.hasConfiguredAuth(this@MyDreamService)
-
-                if (!hasImmichConfigured) {
-                    indexedImageUrls = emptyList()
-                    fallbackReason = "Immich is not configured in app setup."
-                    return@launch
+                val (result, urls) = immichRepository.discoverSelectedAlbums(config, shufflePreview = false)
+                if (!config.sameSource(ImmichSettingsStore.discoveryConfig(this@MyDreamService))) return@launch
+                val completedAt = System.currentTimeMillis()
+                if (!discovery.success(ticket, urls, completedAt)) return@launch
+                if (orderedIds != result.ids || urlsById != result.ids.zip(urls).toMap()) {
+                    clearPrefetch()
+                    val nextFixed = orderedIds.getOrNull(fixedNextIndex)
+                    orderedIds = result.ids
+                    urlsById = orderedIds.zip(urls).toMap()
+                    fixedNextIndex = orderedIds.indexOf(nextFixed).coerceAtLeast(0)
+                    rotation?.reconcile(orderedIds)
                 }
-
-                if (immichSelection.selectedAlbumIds.isEmpty()) {
-                    indexedImageUrls = emptyList()
-                    fallbackReason = "No Immich albums selected in app setup."
-                    return@launch
-                }
-
-                val refreshedUrls = immichRepository.fetchSelectedAlbumSlideshowUrls(
-                    context = this@MyDreamService,
-                    useShuffle = immichSelection.shuffle
-                )
-
-                indexedImageUrls = refreshedUrls
-                if (indexedImageUrls.isNotEmpty() && currentImageIndex >= indexedImageUrls.size) {
-                    currentImageIndex = 0
-                }
-                fallbackReason = if (refreshedUrls.isNotEmpty()) {
-                    ""
-                } else {
-                    "Immich returned no playable images from selected albums."
-                }
-
-                if (refreshedUrls.isNotEmpty()) {
-                    if (includeLatestPage || force) {
-                        lastLatestSyncTimeMs = System.currentTimeMillis()
-                    }
-                    lastExpansionSyncTimeMs = System.currentTimeMillis()
-                    lastEmptyRetryTimeMs = System.currentTimeMillis()
-                }
-            } catch (t: Throwable) {
-                indexedImageUrls = emptyList()
-                fallbackReason = "Immich refresh failed: ${t.message ?: "unknown error"}"
+                if (urls.isNotEmpty() && currentImageIndex >= urls.size) currentImageIndex = 0
+                fallbackReason = if (urls.isEmpty()) "Immich returned no playable images from selected albums." else ""
+                failureStreak = 0
+                nextRefreshAt = SystemClock.elapsedRealtime() + 300_000L
+                logRefresh(ticket, started, completedAt, "success", "retained=false ${result.summary()}")
+                fillPrefetch(config)
+            } catch (e: CancellationException) {
+                logRefresh(ticket, started, System.currentTimeMillis(), "cancelled", "")
+                throw e
+            } catch (e: Exception) {
+                if (!config.sameSource(ImmichSettingsStore.discoveryConfig(this@MyDreamService))) return@launch
+                val reason = (e as? DiscoveryFailure)?.reason ?: "unexpected_discovery_error"
+                if (!discovery.fail(ticket, reason)) return@launch
+                fallbackReason = "Immich discovery failed ($reason)."
+                failureStreak = (failureStreak + 1).coerceAtMost(5)
+                nextRefreshAt = SystemClock.elapsedRealtime() + (30_000L shl (failureStreak - 1)).coerceAtMost(300_000L)
+                logRefresh(ticket, started, System.currentTimeMillis(), "failure",
+                    "retained=${discovery.lastSuccess != null} reason=${discovery.lastFailure}")
             } finally {
-                syncInProgress = false
+                discovery.cancel(ticket)
             }
         }
+    }
+
+    private fun logRefresh(ticket: DiscoveryRefresh.Ticket, started: Long, completedAt: Long, result: String, detail: String) {
+        Log.i(DISCOVERY_TAG, "event=refresh_end startMs=${ticket.startedAt} endMs=$completedAt " +
+            "durationMs=${SystemClock.elapsedRealtime() - started} result=$result " +
+            "active=${discovery.urls.size} successCount=${discovery.successes} failureCount=${discovery.failures} " +
+            "incompleteCount=${discovery.incomplete} lastSuccessMs=${discovery.lastSuccess ?: "unavailable"} $detail")
     }
 
     private fun intervalSecondsForSlide(): Long {
@@ -275,8 +307,23 @@ class MyDreamService : DreamService() {
             .toLong() * 1000L
     }
 
-    private fun newSlideImageView(): ImageView {
-        return ImageView(this).apply {
+    private inner class SlideImageView : ImageView(this@MyDreamService) {
+        var afterDraw: (() -> Unit)? = null
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            if (alpha <= 0f || !isShown) {
+                if (afterDraw != null) postInvalidateOnAnimation()
+                return
+            }
+            val callback = afterDraw ?: return
+            afterDraw = null
+            post { callback() }
+        }
+    }
+
+    private fun newSlideImageView(): SlideImageView {
+        return SlideImageView().apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setBackgroundColor(Color.BLACK)
             alpha = 1f
@@ -287,7 +334,7 @@ class MyDreamService : DreamService() {
         return if (showingPrimaryImage) primaryImageView else secondaryImageView
     }
 
-    private fun inactiveImageView(): ImageView {
+    private fun inactiveImageView(): SlideImageView {
         return if (showingPrimaryImage) secondaryImageView else primaryImageView
     }
 
@@ -308,10 +355,14 @@ class MyDreamService : DreamService() {
         return chosen
     }
 
+    private fun showRemoteStatus(message: String) {
+        fallbackBanner.text = message
+        fallbackBanner.visibility = View.VISIBLE
+    }
+
     private fun displayRemoteImageWithTransition(
-        imageUrl: String,
-        companionUrl: String?,
-        fallbackResId: Int,
+        asset: String,
+        shuffle: ShuffleRotation?,
         apiKey: String,
         intervalMs: Long
     ) {
@@ -320,51 +371,42 @@ class MyDreamService : DreamService() {
         val fadeDuration = transitionDurationMs(intervalMs)
 
         nextView.animate().cancel()
-        previousView.animate().cancel()
         nextView.alpha = 0f
 
-        // Always transition on schedule, even if remote image loading is slow.
-        nextView.setImageResource(fallbackResId)
-        runTransition(previousView, nextView, fadeDuration, intervalMs)
-
-        if (apiKey.isNotBlank()) {
-            nextView.load(imageUrl) {
-                addHeader("x-api-key", apiKey)
-                listener(onSuccess = { _, result ->
-                    val primaryDrawable = result.drawable
+        // Keep the active photograph visible until the replacement is decoded.
+        nextView.setImageDrawable(null)
+        primaryLoadingSince = SystemClock.elapsedRealtime()
+        val frame = frameGeneration
+        primaryRequest = loadPrepared(asset, apiKey, nextView, onSuccess = { primaryDrawable ->
+                if (frame == frameGeneration) primaryLoadingSince = null
+                if (frame == frameGeneration && asset in urlsById) {
                     nextView.setImageDrawable(primaryDrawable)
-                    if (shouldUseSideBySide(primaryDrawable) && !companionUrl.isNullOrBlank() && companionUrl != imageUrl) {
-                        loadCompanionIntoView(
-                            companionUrl = companionUrl,
-                            apiKey = apiKey,
-                            primaryDrawable = primaryDrawable,
-                            targetView = nextView
-                        )
+                    fallbackBanner.visibility = View.GONE
+                    runTransition(previousView, nextView, fadeDuration, intervalMs)
+                    // Give a slow successful load a full display interval.
+                    scheduleNextFrame(intervalMs)
+                    whenVisible(nextView, frame) {
+                        shuffle?.displayed(asset)
+                        shuffle?.let { Log.d(TAG, it.diagnostics()) }
+                        Log.d(TAG, "event=displayed primary=$asset")
+                        if (shouldUseSideBySide(primaryDrawable)) {
+                            val companion = if (shuffle != null) shuffle.nextCompanion()
+                                else orderedIds.getOrNull(fixedNextIndex)?.takeIf { it != asset }
+                            if (companion != null) {
+                                loadCompanionIntoView(asset, companion, apiKey, primaryDrawable, nextView, frame, shuffle)
+                                fillPrefetch(ImmichSettingsStore.discoveryConfig(this))
+                            }
+                        }
                     }
-                }, onError = { _, errorResult ->
-                    fallbackReason = "Image load failed: ${errorResult.throwable.message ?: "unknown"}"
-                    fallbackBanner.visibility = View.VISIBLE
-                })
-            }
-        } else {
-            nextView.load(imageUrl) {
-                listener(onSuccess = { _, result ->
-                    val primaryDrawable = result.drawable
-                    nextView.setImageDrawable(primaryDrawable)
-                    if (shouldUseSideBySide(primaryDrawable) && !companionUrl.isNullOrBlank() && companionUrl != imageUrl) {
-                        loadCompanionIntoView(
-                            companionUrl = companionUrl,
-                            apiKey = apiKey,
-                            primaryDrawable = primaryDrawable,
-                            targetView = nextView
-                        )
-                    }
-                }, onError = { _, errorResult ->
-                    fallbackReason = "Image load failed: ${errorResult.throwable.message ?: "unknown"}"
-                    fallbackBanner.visibility = View.VISIBLE
-                })
-            }
-        }
+                }
+            }, onError = {
+                if (frame == frameGeneration) {
+                    primaryLoadingSince = null
+                    fallbackReason = "Image load failed. Retrying..."
+                    if (previousView.drawable == null) showRemoteStatus(fallbackReason)
+                    Log.w(TAG, "event=image_load_failed asset=$asset")
+                }
+            })
     }
 
     private fun shouldUseSideBySide(primaryDrawable: android.graphics.drawable.Drawable): Boolean {
@@ -382,41 +424,134 @@ class MyDreamService : DreamService() {
     }
 
     private fun loadCompanionIntoView(
-        companionUrl: String,
+        primary: String,
+        companion: String,
         apiKey: String,
-        primaryDrawable: android.graphics.drawable.Drawable,
-        targetView: ImageView
+        primaryDrawable: Drawable,
+        targetView: SlideImageView,
+        frame: Long,
+        shuffle: ShuffleRotation?
     ) {
-        val scratchView = ImageView(this)
+        val url = urlsById[companion] ?: return
+        companionRequest = loadPrepared(companion, apiKey, targetView, onSuccess = { drawable ->
+                if (frame == frameGeneration && primary in urlsById && companion in urlsById) {
+                    val combined = composeSideBySideBitmap(primaryDrawable, drawable)
+                    if (combined != null) {
+                        targetView.setImageBitmap(combined)
+                        whenVisible(targetView, frame) {
+                            if (shuffle != null) {
+                                shuffle.displayed(primary, companion)
+                                Log.d(TAG, shuffle.diagnostics())
+                            }
+                            else if (orderedIds.getOrNull(fixedNextIndex) == companion) nextFixedAsset()
+                            Log.d(TAG, "event=displayed primary=$primary companion=$companion")
+                        }
+                    }
+                }
+            }, onError = { Log.w(TAG, "event=companion_load_failed asset=$companion") })
+    }
 
-        if (apiKey.isNotBlank()) {
-            scratchView.load(companionUrl) {
-                addHeader("x-api-key", apiKey)
-                listener(onSuccess = { _, companionResult ->
-                    val combined = composeSideBySideBitmap(primaryDrawable, companionResult.drawable)
-                    if (combined != null) {
-                        targetView.setImageBitmap(combined)
-                    } else {
-                        targetView.setImageDrawable(primaryDrawable)
-                    }
-                }, onError = { _, _ ->
-                    targetView.setImageDrawable(primaryDrawable)
-                })
-            }
-        } else {
-            scratchView.load(companionUrl) {
-                listener(onSuccess = { _, companionResult ->
-                    val combined = composeSideBySideBitmap(primaryDrawable, companionResult.drawable)
-                    if (combined != null) {
-                        targetView.setImageBitmap(combined)
-                    } else {
-                        targetView.setImageDrawable(primaryDrawable)
-                    }
-                }, onError = { _, _ ->
-                    targetView.setImageDrawable(primaryDrawable)
-                })
+    private fun clearPrefetch() {
+        prefetchGeneration++
+        prefetchRequest?.dispose()
+        prefetchRequest = null
+        prefetchAsset = null
+        prefetched.clear()
+        prefetchFailures.clear()
+    }
+
+    private fun fillPrefetch(config: DiscoveryConfig) {
+        if (serviceScope == null || config.auth == null || orderedIds.isEmpty()) return
+        if (!config.sameSource(ImmichSettingsStore.discoveryConfig(this))) return
+        val candidates = if (config.shuffle) shuffleRotation(config)?.upcoming(3).orEmpty()
+            else (0 until minOf(3, orderedIds.size)).map { orderedIds[(fixedNextIndex + it) % orderedIds.size] }
+        prefetched.keys.retainAll(candidates.toSet())
+        if (prefetchAsset != null || prefetched.size >= 3) return
+        val now = SystemClock.elapsedRealtime()
+        prefetchFailures.entries.removeAll { now - it.value >= 30_000L }
+        val asset = candidates.firstOrNull { it !in prefetched && it !in prefetchFailures } ?: return
+        val url = urlsById[asset] ?: return
+        val generation = prefetchGeneration
+        prefetchAsset = asset
+        val started = SystemClock.elapsedRealtime()
+        prefetchRequest = loadSlide(url, primaryImageView) {
+            addHeader("x-api-key", config.auth.apiKey)
+            target(onSuccess = { drawable ->
+                if (generation == prefetchGeneration && prefetchAsset == asset) {
+                    prefetchAsset = null
+                    prefetchRequest = null
+                    prefetched[asset] = drawable
+                    Log.d(TAG, "event=prefetch_ready asset=$asset buffered=${prefetched.size} durationMs=${SystemClock.elapsedRealtime() - started}")
+                    handler.post { if (generation == prefetchGeneration) fillPrefetch(config) }
+                }
+            }, onError = {
+                if (generation == prefetchGeneration && prefetchAsset == asset) {
+                    prefetchAsset = null
+                    prefetchRequest = null
+                    prefetchFailures[asset] = SystemClock.elapsedRealtime()
+                    Log.w(TAG, "event=prefetch_failed asset=$asset")
+                    handler.post { if (generation == prefetchGeneration) fillPrefetch(config) }
+                }
+            })
+        }
+    }
+
+    private fun loadPrepared(asset: String, apiKey: String, view: ImageView,
+        onSuccess: (Drawable) -> Unit, onError: () -> Unit): Disposable? {
+        val ready = prefetched.remove(asset)
+        if (ready != null) {
+            val frame = frameGeneration
+            Log.d(TAG, "event=prefetch_hit asset=$asset buffered=${prefetched.size}")
+            handler.post { if (frame == frameGeneration) onSuccess(ready) }
+            return null
+        }
+        if (prefetchAsset == asset) {
+            prefetchGeneration++
+            prefetchRequest?.dispose()
+            prefetchRequest = null
+            prefetchAsset = null
+        }
+        Log.d(TAG, "event=prefetch_miss asset=$asset")
+        return loadSlide(urlsById.getValue(asset), view) {
+            if (apiKey.isNotBlank()) addHeader("x-api-key", apiKey)
+            target(onSuccess = onSuccess, onError = { onError() })
+        }
+    }
+
+    private fun loadSlide(url: String, view: ImageView, configure: ImageRequest.Builder.() -> Unit): Disposable {
+        val metrics = resources.displayMetrics
+        val request = ImageRequest.Builder(this)
+            .data(url)
+            .allowHardware(false) // Side-by-side composition uses a software Canvas.
+            .size(view.width.takeIf { it > 0 } ?: metrics.widthPixels,
+                view.height.takeIf { it > 0 } ?: metrics.heightPixels)
+            .apply(configure)
+            .build()
+        return imageLoader.enqueue(request)
+    }
+
+    private fun whenVisible(view: SlideImageView, frame: Long, displayed: () -> Unit) {
+        view.afterDraw = {
+            if (frame == frameGeneration && view.isAttachedToWindow) {
+                try {
+                    displayed()
+                } catch (_: android.database.SQLException) {
+                    Log.e(TAG, "Unable to save slideshow progress")
+                }
             }
         }
+        view.invalidate()
+    }
+
+    private fun cancelFrame() {
+        frameGeneration++
+        primaryLoadingSince = null
+        primaryRequest?.dispose()
+        companionRequest?.dispose()
+        primaryRequest = null
+        companionRequest = null
+        if (::primaryImageView.isInitialized) primaryImageView.afterDraw = null
+        if (::secondaryImageView.isInitialized) secondaryImageView.afterDraw = null
     }
 
     private fun composeSideBySideBitmap(
@@ -436,11 +571,12 @@ class MyDreamService : DreamService() {
         val canvas = Canvas(output)
         canvas.drawColor(Color.BLACK)
 
-        val leftRect = RectF(0f, 0f, canvasWidth / 2f, canvasHeight.toFloat())
-        val rightRect = RectF(canvasWidth / 2f, 0f, canvasWidth.toFloat(), canvasHeight.toFloat())
+        val split = PhotoLayout.split(canvasWidth.toFloat(), leftBitmap.width.toFloat() / leftBitmap.height, rightBitmap.width.toFloat() / rightBitmap.height)
+        val leftRect = RectF(0f, 0f, split, canvasHeight.toFloat())
+        val rightRect = RectF(split, 0f, canvasWidth.toFloat(), canvasHeight.toFloat())
 
-        drawCenterCrop(canvas, leftBitmap, leftRect)
-        drawCenterCrop(canvas, rightBitmap, rightRect)
+        drawFitCenter(canvas, leftBitmap, leftRect)
+        drawFitCenter(canvas, rightBitmap, rightRect)
 
         return output
     }
@@ -463,21 +599,24 @@ class MyDreamService : DreamService() {
         return bitmap
     }
 
-    private fun drawCenterCrop(canvas: Canvas, bitmap: Bitmap, dst: RectF) {
+    private fun drawFitCenter(canvas: Canvas, bitmap: Bitmap, dst: RectF) {
         val srcWidth = bitmap.width.toFloat()
         val srcHeight = bitmap.height.toFloat()
         if (srcWidth <= 0f || srcHeight <= 0f) {
             return
         }
 
-        val scale = maxOf(dst.width() / srcWidth, dst.height() / srcHeight)
+        val scale = PhotoLayout.fitScale(srcWidth, srcHeight, dst.width(), dst.height())
         val scaledWidth = srcWidth * scale
         val scaledHeight = srcHeight * scale
         val left = dst.left + (dst.width() - scaledWidth) / 2f
         val top = dst.top + (dst.height() - scaledHeight) / 2f
         val fitted = RectF(left, top, left + scaledWidth, top + scaledHeight)
 
-        canvas.drawBitmap(bitmap, null, fitted, null)
+        canvas.save()
+        canvas.clipRect(dst)
+        canvas.drawBitmap(bitmap, null, fitted, android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+        canvas.restore()
     }
 
     private fun displayFallbackImageWithTransition(fallbackResId: Int, intervalMs: Long) {
@@ -499,7 +638,7 @@ class MyDreamService : DreamService() {
         nextView.animate().cancel()
         previousView.animate().cancel()
 
-        resetTransitionState(previousView, 1f)
+        // Preserve the visible outgoing transform; only reset the hidden incoming view.
         resetTransitionState(nextView, 0f)
 
         when (transitionModeForSlide()) {
@@ -531,7 +670,7 @@ class MyDreamService : DreamService() {
 
                 previousView.animate()
                     .alpha(0f)
-                    .translationX(screenWidth * 0.25f)
+                    .translationX(previousView.translationX + screenWidth * 0.25f)
                     .setDuration(transitionDurationMs)
                     .setInterpolator(LinearInterpolator())
                     .withEndAction { finishTransition(intervalMs) }
@@ -551,7 +690,7 @@ class MyDreamService : DreamService() {
 
                 previousView.animate()
                     .alpha(0f)
-                    .translationX(-screenWidth * 0.25f)
+                    .translationX(previousView.translationX + -screenWidth * 0.25f)
                     .setDuration(transitionDurationMs)
                     .setInterpolator(LinearInterpolator())
                     .withEndAction { finishTransition(intervalMs) }
@@ -571,7 +710,7 @@ class MyDreamService : DreamService() {
 
                 previousView.animate()
                     .alpha(0f)
-                    .translationY(-screenHeight * 0.25f)
+                    .translationY(previousView.translationY + -screenHeight * 0.25f)
                     .setDuration(transitionDurationMs)
                     .setInterpolator(LinearInterpolator())
                     .withEndAction { finishTransition(intervalMs) }
@@ -591,7 +730,7 @@ class MyDreamService : DreamService() {
 
                 previousView.animate()
                     .alpha(0f)
-                    .translationY(screenHeight * 0.25f)
+                    .translationY(previousView.translationY + screenHeight * 0.25f)
                     .setDuration(transitionDurationMs)
                     .setInterpolator(LinearInterpolator())
                     .withEndAction { finishTransition(intervalMs) }
@@ -632,7 +771,7 @@ class MyDreamService : DreamService() {
                     .start()
 
                 previousView.animate()
-                    .translationX(-screenWidth * 0.40f)
+                    .translationX(previousView.translationX + -screenWidth * 0.40f)
                     .setDuration(transitionDurationMs)
                     .setInterpolator(LinearInterpolator())
                     .withEndAction { finishTransition(intervalMs) }
@@ -651,7 +790,7 @@ class MyDreamService : DreamService() {
                     .start()
 
                 previousView.animate()
-                    .translationX(screenWidth * 0.40f)
+                    .translationX(previousView.translationX + screenWidth * 0.40f)
                     .setDuration(transitionDurationMs)
                     .setInterpolator(LinearInterpolator())
                     .withEndAction { finishTransition(intervalMs) }
@@ -692,20 +831,17 @@ class MyDreamService : DreamService() {
 
     private fun finishTransition(intervalMs: Long) {
         showingPrimaryImage = !showingPrimaryImage
+        inactiveImageView().alpha = 0f
         resetTransitionState(inactiveImageView(), 0f)
         startPhotoMotionOnView(activeImageView(), intervalMs)
     }
 
     private fun startPhotoMotionOnView(targetView: ImageView, durationMs: Long) {
         targetView.animate().cancel()
-        targetView.scaleX = 1f
-        targetView.scaleY = 1f
-        targetView.translationX = 0f
-        targetView.translationY = 0f
 
-        val maxTranslationX = resources.displayMetrics.widthPixels * 0.035f
-        val maxTranslationY = resources.displayMetrics.heightPixels * 0.035f
-        val targetScale = 1.04f + (Random.nextFloat() * 0.02f)
+        val targetScale = 0.94f + (Random.nextFloat() * 0.02f)
+        val maxTranslationX = targetView.width * (1f - targetScale) / 2f
+        val maxTranslationY = targetView.height * (1f - targetScale) / 2f
         val targetTranslationX = (Random.nextFloat() * 2f - 1f) * maxTranslationX
         val targetTranslationY = (Random.nextFloat() * 2f - 1f) * maxTranslationY
 
@@ -719,21 +855,20 @@ class MyDreamService : DreamService() {
             .start()
     }
 
-    private fun pickNextRemoteImageUrls(remoteUrls: List<String>): Pair<String, String?> {
-        val availableUrls = remoteUrls.filter { !recentRemoteImageUrls.contains(it) }
-        val candidateUrls = if (availableUrls.isNotEmpty()) availableUrls else remoteUrls
-        val selectedUrl = candidateUrls.random(slideshowRandom)
-        if (recentRemoteImageUrls.size >= 100) {
-            recentRemoteImageUrls.removeFirst()
+    private fun shuffleRotation(config: DiscoveryConfig): ShuffleRotation? {
+        rotation?.let { return it }
+        val key = config.shuffleScope() ?: return null
+        val db = rotationDatabase ?: ShuffleDatabase(applicationContext).also { rotationDatabase = it }
+        return ShuffleRotation(db.progress(key)).also {
+            it.reconcile(orderedIds)
+            rotation = it
         }
-        recentRemoteImageUrls.addLast(selectedUrl)
+    }
 
-        val companionUrl = remoteUrls
-            .filter { it != selectedUrl }
-            .takeIf { it.isNotEmpty() }
-            ?.randomOrNull(slideshowRandom)
-
-        return selectedUrl to companionUrl
+    private fun nextFixedAsset(): String? {
+        val id = orderedIds.getOrNull(fixedNextIndex) ?: return null
+        fixedNextIndex = (fixedNextIndex + 1) % orderedIds.size
+        return id
     }
 
     private fun dp(value: Int): Int {

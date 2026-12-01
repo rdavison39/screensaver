@@ -1,6 +1,7 @@
 package ca.thedavisons.screensaver.immich
 
 import android.content.Context
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.random.Random
@@ -57,44 +58,21 @@ class ImmichRepository(
         images.shuffled(Random(System.currentTimeMillis()))
     }
 
-    suspend fun fetchSelectedAlbumSlideshowUrls(
-        context: Context,
-        useShuffle: Boolean,
-        pageSize: Int = 200
-    ): List<String> = withContext(Dispatchers.IO) {
-        val settings = ImmichSettingsStore.loadSlideshowSettings(context)
-        val albumIds = settings.selectedAlbumIds.toList()
-        if (albumIds.isEmpty()) {
-            return@withContext emptyList()
+    internal suspend fun discoverSelectedAlbums(
+        config: DiscoveryConfig,
+        shufflePreview: Boolean = config.shuffle
+    ): Pair<DiscoveryResult, List<String>> =
+        withContext(Dispatchers.IO) {
+            val auth = config.auth ?: throw DiscoveryFailure("not_configured")
+            val discovery = AlbumDiscovery(
+                request = { path, body -> apiClient.requestDiscovery(auth, path, body) },
+                log = { Log.i(DISCOVERY_TAG, it) }
+            ).discover(config.albums)
+            val urls = discovery.ids.map { apiClient.buildOriginalUrl(auth, it) }
+            discovery to if (shufflePreview && urls.size > 1) {
+                urls.shuffled(Random(System.currentTimeMillis()))
+            } else {
+                urls
+            }
         }
-
-        val config = ImmichSettingsStore.loadAuthConfig(context) ?: return@withContext emptyList()
-        val collected = mutableListOf<String>()
-
-        for (albumId in albumIds) {
-            val page = apiClient.getAlbumAssetsPage(
-                config = config,
-                albumId = albumId,
-                page = 0,
-                size = pageSize
-            )
-
-            collected.addAll(
-                page.items
-                    .filter { it.type.equals("IMAGE", ignoreCase = true) }
-                    .map { apiClient.buildOriginalUrl(config, it.id) }
-            )
-        }
-
-        val distinctUrls = collected.distinct()
-        if (!useShuffle || distinctUrls.size < 2) {
-            return@withContext distinctUrls
-        }
-
-        distinctUrls.shuffled(Random(System.currentTimeMillis()))
-    }
-
-    fun hasConfiguredAuth(context: Context): Boolean {
-        return ImmichSettingsStore.loadAuthConfig(context) != null
-    }
 }

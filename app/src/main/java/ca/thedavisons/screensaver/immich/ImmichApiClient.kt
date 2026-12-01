@@ -1,16 +1,27 @@
 package ca.thedavisons.screensaver.immich
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class ImmichPingResult(
     val success: Boolean,
@@ -30,6 +41,54 @@ class ImmichApiClient(
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 ) {
+    private val discoveryClient by lazy {
+        client.newBuilder().followRedirects(false).callTimeout(45, TimeUnit.SECONDS).build()
+    }
+
+    internal suspend fun requestDiscovery(
+        config: ImmichAuthConfig,
+        path: List<String>,
+        body: JSONObject?
+    ): JSONObject {
+        val url = config.serverUrl.trimEnd('/').toHttpUrlOrNull()?.newBuilder()
+            ?.addPathSegment("api") ?: throw DiscoveryFailure("invalid_server")
+        path.forEach { url.addPathSegment(it) }
+        val request = Request.Builder().url(url.build())
+            .header("x-api-key", config.apiKey)
+            .header("Cache-Control", "no-cache")
+            .apply { if (body != null) post(body.toString().toRequestBody("application/json".toMediaType())) }
+            .build()
+        val payload = suspendCancellableCoroutine { continuation ->
+            val call = discoveryClient.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resumeWithException(
+                        DiscoveryFailure(if (e is java.io.InterruptedIOException) "timeout" else "network_error")
+                    )
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val value = response.use {
+                            if (!it.isSuccessful) throw DiscoveryFailure("http_${it.code}")
+                            it.body?.string().orEmpty()
+                        }
+                        continuation.resume(value)
+                    } catch (e: DiscoveryFailure) {
+                        continuation.resumeWithException(e)
+                    } catch (e: IOException) {
+                        onFailure(call, e)
+                    }
+                }
+            })
+        }
+        return try {
+            JSONObject(payload)
+        } catch (_: JSONException) {
+            throw DiscoveryFailure("malformed_json")
+        }
+    }
 
     private fun baseCandidates(serverUrl: String): List<String> {
         val direct = serverUrl.trimEnd('/')
