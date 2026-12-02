@@ -1,5 +1,83 @@
 # FOR-NEXT-SPRINT
 
+## CURRENT HANDOVER - SPRINT_004
+
+Prepared December 1, 2026.
+
+Development is paused at accepted BUILD_001C.
+Application version: 2.4.3 / 24.
+Full host regression: 48 passed across 13 suites.
+Sony Bravia deployment and owner visual acceptance passed.
+
+Proposed release tag: SPRINT_004_BUILD_001C-complete.
+Verify the actual commit, tag and remote publication
+when resuming. Sprint 004 is not complete.
+
+### Next development session
+
+Read AGENTS.md, current architecture, Sprint 004
+requirements and the latest acceptance record.
+
+Verify Git status, current version and television endpoint.
+Do not repeat completed development unnecessarily.
+
+### Proposed BUILD_002 scope
+
+- Picture frame enabled/disabled.
+- Frame materials: walnut, oak, white and gold.
+- Adjustable frame thickness.
+- Four background styles:
+  1. Enlarged Gaussian-blurred photograph.
+  2. Traditional cream matting.
+  3. Adaptive dominant colour.
+  4. Adaptive gradient.
+- Adjustable blur strength.
+- Adjustable background brightness.
+- Optional photograph shadow.
+- Live configuration preview.
+- Preserve existing photo motion, companion composition,
+  aspect ratios, transitions and slideshow behavior.
+- Preserve settings compatibility.
+
+Confirm detailed requirements and obtain approval before
+implementation. No BUILD_002 implementation is authorized
+by this handover.
+
+### Development workflow
+
+Continue using ZIP source packages and PowerShell without
+Codex unless the owner changes this preference.
+
+Use targeted tests for routine changes and full regression
+for major changes and release acceptance.
+
+Retain memory safeguards and automatic clipboard output.
+Provide complete scripts beginning with Clear-Host.
+
+### Recovery
+
+- Repository: C:\Rons Documents\Rons Personal Stuff\gitRepos\repo-programs\screenSaver
+- Accepted APK: Downloads\ScreenSaver_2.4.3_BUILD_001C.apk
+- Sony Bravia: 192.168.0.38:5555
+- Package: ca.thedavisons.screensaver
+- Settings activity: .MainActivity
+
+See docs/testing/SPRINT_004_BUILD_001C_ACCEPTANCE.md
+for checksum, test results and acceptance limitations.
+
+Outstanding Sprint 003 physical acceptance checks remain
+open. NASWatchdog is separate and unchanged.
+
+---
+
+# Historical Sprint 003 handover
+
+The following material is retained for historical context.
+Where it conflicts with the current Sprint 004 handover,
+the current handover takes precedence.
+
+# FOR-NEXT-SPRINT
+
 ## 1. Purpose and project status
 
 Handover prepared December 1, 2026. ScreenSaver Sprint 3 is approaching closure. No BUILD_007 or next sprint scope has been approved. Resume by reading this file, AGENTS.md, the current architecture, requirements and acceptance records. Verify the actual repository state before changing anything.

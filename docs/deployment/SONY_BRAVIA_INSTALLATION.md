@@ -90,3 +90,23 @@ Android may reject an older version code even with matching signatures. Develope
 ## BUILD_006B upgrade note
 
 For build 20, follow the same verified-device replace-install procedure. Expect versionName 2.3.1, versionCode 20 and the label Ron's ScreenSaver. Preserve the previous compatible build 19 APK separately. The owner also retained the historical build 9 APK before the build 19 upgrade. After an owner-approved install, check the launcher banner and icon, retained settings and the separate historical server contact and inventory refresh times. Use the standalone MainActivity command above to open settings. Android version-code and signer restrictions still apply to rollback. Build 20 changes no inventory, cache or shuffle format.
+
+## Sprint 004 BUILD_001C accepted deployment
+
+- Version: 2.4.3 / 24.
+- Device: Sony Bravia BRAVIA 4K UR2.
+- In-place installation succeeded December 1, 2026.
+- APK checksum and installed version validation passed.
+- MainActivity launched successfully.
+- Owner accepted the visual result.
+- Full host regression: 48 passed, zero failures.
+
+Preserve the accepted APK privately outside Git.
+Do not uninstall or clear application data during upgrades.
+
+See docs/testing/SPRINT_004_BUILD_001C_ACCEPTANCE.md
+for the complete release record.
+
+- APK: ScreenSaver_2.4.3_BUILD_001C.apk
+- Size: 21123101 bytes
+- SHA-256: 3D3D8B29842D08D4D36A7278DFD09369286D1FD564C5E3FA5503082B87DE6D8A

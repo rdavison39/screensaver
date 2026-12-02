@@ -16,3 +16,6 @@ local.properties
 
 # Private API credentials
 /api keys/
+
+# Generated Kotlin compiler data
+/.kotlin/

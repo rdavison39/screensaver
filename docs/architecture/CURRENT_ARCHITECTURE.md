@@ -89,3 +89,31 @@ Orientation investigation found no reproducible application defect. Preview, ori
 Version 2.3.1, code 20, shares Ron's ScreenSaver across application, launcher activity and dream labels. MainActivity declares the approved xhdpi banner alongside its existing intent categories. Legacy, round and adaptive launcher resources use the approved artwork derivatives.
 
 ServerContactHistory stores the last authenticated contact using the same server, credential and source hash as inventory and shuffle. Only network images and successful protected requests contribute. A complete inventory database commit remains the only update to refresh time. Live reachability stays process-local, and restored timestamps do not establish a connection. The asynchronous history preferences are excluded from backup and transfer. Existing inventory, cache, settings, shuffle and dream formats are unchanged.
+
+## Sprint 004 BUILD_001C
+
+Accepted application version: 2.4.3 / 24.
+
+The picture-frame prototype separates the stationary frame
+and background from animated foreground photographs.
+
+Production components:
+
+- MyDreamService.kt: slideshow integration and transitions.
+- PictureFrameBackground.kt: frame and background rendering.
+- FrameBlur.kt: background blur processing.
+- FrameFit.kt: photograph fitting and coverage.
+- PhotoMotion.kt: expanding, shrinking and panning motion.
+
+Companion photographs use a unified background rather than
+individually blurred panels within another blurred surround.
+
+Motion targets are 35% expanding, 35% shrinking and 30%
+panning, with horizontal, vertical and diagonal directions.
+
+The frame and background remain stationary during foreground
+photo motion. Existing Immich selection, inventory, shuffle,
+cache and recovery behavior must be preserved.
+
+Configuration is deferred to BUILD_002.
+See the Sprint 004 requirements and acceptance record.

@@ -45,6 +45,8 @@ class MyDreamService : DreamService() {
     private lateinit var primaryImageView: SlideImageView
     private lateinit var secondaryImageView: SlideImageView
     private lateinit var fallbackBanner: TextView
+    private lateinit var frameBackground: FixedPhotoBackground
+    private var pendingMotion: PhotoMotion? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private var serviceScope: CoroutineScope? = null
@@ -185,6 +187,7 @@ class MyDreamService : DreamService() {
         isInteractive = false
         isFullscreen = true
 
+        frameBackground = FixedPhotoBackground(this)
         primaryImageView = newSlideImageView()
         secondaryImageView = newSlideImageView().apply { alpha = 0f }
 
@@ -199,6 +202,12 @@ class MyDreamService : DreamService() {
 
         val container = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
+            val rim = dp(24)
+            setPadding(rim, rim, rim, rim)
+            clipToPadding = true
+            foreground = PictureFrameRim(rim)
+            addView(frameBackground, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             addView(
                 primaryImageView,
                 FrameLayout.LayoutParams(
@@ -414,6 +423,8 @@ class MyDreamService : DreamService() {
     }
 
     private fun clearDisplayed() {
+        frameBackground.clear()
+        pendingMotion = null
         visibleAssets = emptySet()
         incomingAssets = emptySet()
         for (view in listOf(primaryImageView, secondaryImageView)) {
@@ -528,9 +539,23 @@ class MyDreamService : DreamService() {
 
     private inner class SlideImageView : ImageView(this@MyDreamService) {
         var afterDraw: (() -> Unit)? = null
-
         override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
+            drawable?.let { image ->
+                val w = image.intrinsicWidth.toFloat()
+                val h = image.intrinsicHeight.toFloat()
+                if (w > 0f && h > 0f && width > 0 && height > 0) {
+                    val scale = FrameFit.scale(w, h, width.toFloat(), height.toFloat())
+                    val old = android.graphics.Rect(image.bounds)
+                    canvas.save()
+                    canvas.clipRect(0, 0, width, height)
+                    canvas.translate((width - w * scale) / 2f, (height - h * scale) / 2f)
+                    canvas.scale(scale, scale)
+                    try {
+                        image.setBounds(0, 0, w.toInt(), h.toInt())
+                        image.draw(canvas)
+                    } finally { image.bounds = old; canvas.restore() }
+                } else super.onDraw(canvas)
+            }
             if (alpha <= 0f || !isShown) {
                 if (afterDraw != null) postInvalidateOnAnimation()
                 return
@@ -544,7 +569,6 @@ class MyDreamService : DreamService() {
     private fun newSlideImageView(): SlideImageView {
         return SlideImageView().apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
-            setBackgroundColor(Color.BLACK)
             alpha = 1f
         }
     }
@@ -660,7 +684,7 @@ class MyDreamService : DreamService() {
         if (companion !in fixedPositions) return
         companionRequest = loadPrepared(companion, config, offline, targetView, onSuccess = { drawable ->
                 if (frame == frameGeneration && primary in fixedPositions && companion in fixedPositions) {
-                    val combined = composeSideBySideBitmap(primaryDrawable, drawable)
+                    val combined = composeSideBySideBitmap(primaryDrawable, drawable, targetView.width, targetView.height)
                     if (combined != null) {
                         if (showingPrimaryImage == (targetView === primaryImageView)) {
                             visibleAssets = setOf(primary, companion)
@@ -668,6 +692,7 @@ class MyDreamService : DreamService() {
                             incomingAssets = setOf(primary, companion)
                         }
                         targetView.setImageBitmap(combined)
+                        frameBackground.show(PictureFrameBackground.createPair(primaryDrawable, drawable, targetView.width, targetView.height), 400L)
                         whenVisible(targetView, frame) {
                             if (!offline && shuffle != null) shuffle.displayed(primary, companion)
                             else recordDisplayed(companion, shuffle, config, offline, primary)
@@ -797,10 +822,9 @@ class MyDreamService : DreamService() {
 
     private fun composeSideBySideBitmap(
         leftDrawable: android.graphics.drawable.Drawable,
-        rightDrawable: android.graphics.drawable.Drawable
+        rightDrawable: android.graphics.drawable.Drawable,
+        canvasWidth: Int, canvasHeight: Int
     ): Bitmap? {
-        val canvasWidth = resources.displayMetrics.widthPixels
-        val canvasHeight = resources.displayMetrics.heightPixels
         if (canvasWidth <= 0 || canvasHeight <= 0) {
             return null
         }
@@ -810,14 +834,18 @@ class MyDreamService : DreamService() {
 
         val output = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
-        canvas.drawColor(Color.BLACK)
 
         val split = PhotoLayout.split(canvasWidth.toFloat(), leftBitmap.width.toFloat() / leftBitmap.height, rightBitmap.width.toFloat() / rightBitmap.height)
         val leftRect = RectF(0f, 0f, split, canvasHeight.toFloat())
         val rightRect = RectF(split, 0f, canvasWidth.toFloat(), canvasHeight.toFloat())
 
-        drawFitCenter(canvas, leftBitmap, leftRect)
-        drawFitCenter(canvas, rightBitmap, rightRect)
+        drawFitCenter(canvas, leftBitmap, leftRect, true)
+        drawFitCenter(canvas, rightBitmap, rightRect, false)
+        val leftHeight = minOf(leftRect.height(), leftBitmap.height * FrameFit.scale(leftBitmap.width.toFloat(), leftBitmap.height.toFloat(), leftRect.width(), leftRect.height()))
+        val rightHeight = minOf(rightRect.height(), rightBitmap.height * FrameFit.scale(rightBitmap.width.toFloat(), rightBitmap.height.toFloat(), rightRect.width(), rightRect.height()))
+        val half = minOf(leftHeight, rightHeight) / 2f
+        canvas.drawLine(split, canvasHeight / 2f - half, split, canvasHeight / 2f + half,
+            android.graphics.Paint().apply { color = 0x99705a45.toInt(); strokeWidth = maxOf(1f, canvasWidth / 960f) })
 
         return output
     }
@@ -840,17 +868,17 @@ class MyDreamService : DreamService() {
         return bitmap
     }
 
-    private fun drawFitCenter(canvas: Canvas, bitmap: Bitmap, dst: RectF) {
+    private fun drawFitCenter(canvas: Canvas, bitmap: Bitmap, dst: RectF, alignRight: Boolean) {
         val srcWidth = bitmap.width.toFloat()
         val srcHeight = bitmap.height.toFloat()
         if (srcWidth <= 0f || srcHeight <= 0f) {
             return
         }
 
-        val scale = PhotoLayout.fitScale(srcWidth, srcHeight, dst.width(), dst.height())
+        val scale = FrameFit.scale(srcWidth, srcHeight, dst.width(), dst.height())
         val scaledWidth = srcWidth * scale
         val scaledHeight = srcHeight * scale
-        val left = dst.left + (dst.width() - scaledWidth) / 2f
+        val left = if (scaledWidth >= dst.width()) dst.left + (dst.width() - scaledWidth) / 2f else if (alignRight) dst.right - scaledWidth else dst.left
         val top = dst.top + (dst.height() - scaledHeight) / 2f
         val fitted = RectF(left, top, left + scaledWidth, top + scaledHeight)
 
@@ -881,6 +909,16 @@ class MyDreamService : DreamService() {
 
         // Preserve the visible outgoing transform; only reset the hidden incoming view.
         resetTransitionState(nextView, 0f)
+        val motion = PhotoMotion.choose(slideshowRandom, pendingMotion)
+        pendingMotion = motion
+        nextView.pivotX = nextView.width * (if (motion.kind == PhotoMotion.Kind.PAN) 0.5f else motion.x)
+        nextView.pivotY = nextView.height * (if (motion.kind == PhotoMotion.Kind.PAN) 0.5f else motion.y)
+        nextView.scaleX = motion.start
+        nextView.scaleY = motion.start
+        val travel = motion.travel(nextView.width.toFloat(), nextView.height.toFloat())
+        nextView.translationX = travel.startX
+        nextView.translationY = travel.startY
+        nextView.drawable?.let { frameBackground.show(PictureFrameBackground.create(it), transitionDurationMs) }
 
         when (transitionModeForSlide()) {
             SlideshowTransitionMode.CROSSFADE -> {
@@ -900,11 +938,11 @@ class MyDreamService : DreamService() {
 
             SlideshowTransitionMode.SLIDE_LEFT -> {
                 val screenWidth = resources.displayMetrics.widthPixels.toFloat()
-                nextView.translationX = -screenWidth * 0.25f
+                nextView.translationX = travel.startX + (-screenWidth * 0.25f)
 
                 nextView.animate()
                     .alpha(1f)
-                    .translationX(0f)
+                    .translationX(travel.startX)
                     .setDuration(transitionDurationMs)
                     .setInterpolator(LinearInterpolator())
                     .start()
@@ -920,11 +958,11 @@ class MyDreamService : DreamService() {
 
             SlideshowTransitionMode.SLIDE_RIGHT -> {
                 val screenWidth = resources.displayMetrics.widthPixels.toFloat()
-                nextView.translationX = screenWidth * 0.25f
+                nextView.translationX = travel.startX + (screenWidth * 0.25f)
 
                 nextView.animate()
                     .alpha(1f)
-                    .translationX(0f)
+                    .translationX(travel.startX)
                     .setDuration(transitionDurationMs)
                     .setInterpolator(LinearInterpolator())
                     .start()
@@ -940,11 +978,11 @@ class MyDreamService : DreamService() {
 
             SlideshowTransitionMode.SLIDE_UP -> {
                 val screenHeight = resources.displayMetrics.heightPixels.toFloat()
-                nextView.translationY = screenHeight * 0.25f
+                nextView.translationY = travel.startY + (screenHeight * 0.25f)
 
                 nextView.animate()
                     .alpha(1f)
-                    .translationY(0f)
+                    .translationY(travel.startY)
                     .setDuration(transitionDurationMs)
                     .setInterpolator(LinearInterpolator())
                     .start()
@@ -960,11 +998,11 @@ class MyDreamService : DreamService() {
 
             SlideshowTransitionMode.SLIDE_DOWN -> {
                 val screenHeight = resources.displayMetrics.heightPixels.toFloat()
-                nextView.translationY = -screenHeight * 0.25f
+                nextView.translationY = travel.startY + (-screenHeight * 0.25f)
 
                 nextView.animate()
                     .alpha(1f)
-                    .translationY(0f)
+                    .translationY(travel.startY)
                     .setDuration(transitionDurationMs)
                     .setInterpolator(LinearInterpolator())
                     .start()
@@ -979,13 +1017,13 @@ class MyDreamService : DreamService() {
             }
 
             SlideshowTransitionMode.CENTER_EXPAND -> {
-                nextView.scaleX = 0.82f
-                nextView.scaleY = 0.82f
+                nextView.scaleX = motion.start * 0.82f
+                nextView.scaleY = motion.start * 0.82f
 
                 nextView.animate()
                     .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
+                    .scaleX(motion.start)
+                    .scaleY(motion.start)
                     .setDuration(transitionDurationMs)
                     .setInterpolator(LinearInterpolator())
                     .start()
@@ -1002,11 +1040,11 @@ class MyDreamService : DreamService() {
 
             SlideshowTransitionMode.PUSH_LEFT -> {
                 val screenWidth = resources.displayMetrics.widthPixels.toFloat()
-                nextView.translationX = screenWidth * 0.40f
+                nextView.translationX = travel.startX + (screenWidth * 0.40f)
                 nextView.alpha = 1f
 
                 nextView.animate()
-                    .translationX(0f)
+                    .translationX(travel.startX)
                     .setDuration(transitionDurationMs)
                     .setInterpolator(LinearInterpolator())
                     .start()
@@ -1021,11 +1059,11 @@ class MyDreamService : DreamService() {
 
             SlideshowTransitionMode.PUSH_RIGHT -> {
                 val screenWidth = resources.displayMetrics.widthPixels.toFloat()
-                nextView.translationX = -screenWidth * 0.40f
+                nextView.translationX = travel.startX + (-screenWidth * 0.40f)
                 nextView.alpha = 1f
 
                 nextView.animate()
-                    .translationX(0f)
+                    .translationX(travel.startX)
                     .setDuration(transitionDurationMs)
                     .setInterpolator(LinearInterpolator())
                     .start()
@@ -1039,13 +1077,13 @@ class MyDreamService : DreamService() {
             }
 
             SlideshowTransitionMode.ZOOM_FADE -> {
-                nextView.scaleX = 1.12f
-                nextView.scaleY = 1.12f
+                nextView.scaleX = motion.start * 1.12f
+                nextView.scaleY = motion.start * 1.12f
 
                 nextView.animate()
                     .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
+                    .scaleX(motion.start)
+                    .scaleY(motion.start)
                     .setDuration(transitionDurationMs)
                     .setInterpolator(LinearInterpolator())
                     .start()
@@ -1068,6 +1106,8 @@ class MyDreamService : DreamService() {
         view.translationY = 0f
         view.scaleX = 1f
         view.scaleY = 1f
+        view.pivotX = view.width / 2f
+        view.pivotY = view.height / 2f
     }
 
     private fun finishTransition(intervalMs: Long) {
@@ -1076,23 +1116,20 @@ class MyDreamService : DreamService() {
         incomingAssets = emptySet()
         inactiveImageView().setImageDrawable(null)
         resetTransitionState(inactiveImageView(), 0f)
-        startPhotoMotionOnView(activeImageView(), intervalMs)
+        startPhotoMotionOnView(activeImageView(), (intervalMs - transitionDurationMs(intervalMs)).coerceAtLeast(1000L))
     }
 
     private fun startPhotoMotionOnView(targetView: ImageView, durationMs: Long) {
         targetView.animate().cancel()
 
-        val targetScale = 0.94f + (Random.nextFloat() * 0.02f)
-        val maxTranslationX = targetView.width * (1f - targetScale) / 2f
-        val maxTranslationY = targetView.height * (1f - targetScale) / 2f
-        val targetTranslationX = (Random.nextFloat() * 2f - 1f) * maxTranslationX
-        val targetTranslationY = (Random.nextFloat() * 2f - 1f) * maxTranslationY
-
+        val motion = pendingMotion ?: return
+        val travel = motion.travel(targetView.width.toFloat(), targetView.height.toFloat())
+        Log.d(TAG, "Photo motion=${motion.kind} direction=${motion.direction} scale=${motion.start}->${motion.end} start=(${travel.startX},${travel.startY}) end=(${travel.endX},${travel.endY}) durationMs=$durationMs")
         targetView.animate()
-            .scaleX(targetScale)
-            .scaleY(targetScale)
-            .translationX(targetTranslationX)
-            .translationY(targetTranslationY)
+            .scaleX(motion.end)
+            .scaleY(motion.end)
+            .translationX(travel.endX)
+            .translationY(travel.endY)
             .setDuration(durationMs.coerceAtLeast(1000L))
             .setInterpolator(LinearInterpolator())
             .start()

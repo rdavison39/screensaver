@@ -1,0 +1,3 @@
+# SPRINT_004 BUILD_001B — 2.4.2 (23)
+Owner approved: maximize coverage, initial crop <=5% per edge, additional motion zoom 4–10%, expand 100% to enlarged, shrink enlarged to 100%, pan enlarged, random focal points, preserve nine transitions and walnut rim. Companion sharp photos only, aligned inner edges with subtle divider, one stationary blended background. Preserve Immich, selection and cache. Configuration deferred.
+Build: 2 GB free RAM minimum, 1536 MB heap, one worker, no parallel, in-process Kotlin. Target FrameFitTest, PhotoMotionTest, FrameBlurTest. Compile and TV validation pending. Existing transitions may expose blur temporarily. No deployment without approval.

@@ -30,3 +30,24 @@
 - Read `FOR-NEXT-SPRINT.md` and current build records before resuming a paused project. No new sprint or build is implied by closeout.
 - Record APK version, size, timestamp, SHA-256, actual deployment and test status; distinguish development closeout from full physical acceptance.
 - Preserve compatible signing material and release APKs privately outside Git. Review staged content for secrets and unrelated changes; obtain explicit approval before tagging as well as committing or pushing.
+
+## Resource-constrained development
+
+- Use targeted tests for routine changes and full host
+  regression at major changes and release acceptance.
+- Separate source installation, compilation and deployment.
+- Avoid unnecessary baseline recompilation.
+- Prefer one Gradle worker, disabled parallel execution,
+  a 1536 MB Gradle heap and in-process Kotlin compilation
+  on the current memory-constrained laptop.
+- Default to at least 2 GB available RAM before building.
+  Temporary overrides require owner approval and must not
+  permanently weaken the safeguard.
+- Diagnostic scripts must display complete output, save it
+  to Downloads and copy it to the Windows clipboard.
+- Begin PowerShell command blocks with Clear-Host.
+- Provide complete replacement scripts instead of asking
+  the owner to edit previously pasted commands.
+- Keep generated .kotlin/ files out of version control.
+- Current workflow uses ZIP source packages and PowerShell
+  without Codex.
