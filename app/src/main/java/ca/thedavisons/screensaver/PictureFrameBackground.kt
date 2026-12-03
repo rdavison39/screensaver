@@ -96,7 +96,7 @@ internal class FixedPhotoBackground(context: android.content.Context) : android.
         animator?.cancel()
         if (incoming != null) base = incoming
         incoming = null
-        if (base == null) { base = bitmap; invalidate(); return }
+        if (base == null || duration <= 0L) { base = bitmap; invalidate(); return }
         incoming = bitmap
         fraction = 0f
         animator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
@@ -110,6 +110,10 @@ internal class FixedPhotoBackground(context: android.content.Context) : android.
             start()
         }
     }
+
+    fun targetBitmap(): Bitmap? = incoming ?: base
+    fun pauseMotion() { animator?.pause() }
+    fun resumeMotion() { animator?.let { if (it.isPaused) it.resume() } }
 
     fun clear() {
         animator?.cancel(); animator = null; base = null; incoming = null; invalidate()

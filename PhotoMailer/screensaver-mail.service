@@ -1,0 +1,22 @@
+[Unit]
+Description=ScreenSaver private photograph email service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=screensaver-mail
+Group=screensaver-mail
+ExecStart=/usr/bin/python3 /opt/screensaver-mail/server.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+StateDirectory=screensaver-mail
+UMask=0077
+MemoryMax=256M
+TasksMax=16
+
+[Install]
+WantedBy=multi-user.target

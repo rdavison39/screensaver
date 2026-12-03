@@ -19,3 +19,10 @@ local.properties
 
 # Generated Kotlin compiler data
 /.kotlin/
+
+# ScreenSaver email private configuration / local Python bytecode
+/PhotoMailer/private-recipients.json
+/PhotoMailer/__pycache__/
+/PhotoMailer/config.json
+/PhotoMailer/*.key
+/PhotoMailer/*.crt

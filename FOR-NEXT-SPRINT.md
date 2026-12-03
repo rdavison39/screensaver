@@ -211,3 +211,21 @@ $tv = '192.168.0.38:5555'
 - Verify APK checksum, `git diff --cached --check`, and owner-approved physical result or explicit deferral.
 - Commit approved changes; create annotated `SPRINT_003-complete` tag only with approval; push branch and tag only with approval; verify clean tree and remote refs. Tag denotes development closeout, not full physical acceptance.
 - No new development is authorized by this handover.
+
+## Sprint 5 integrated candidate — 2.5.0 (25)
+Remote feasibility BUILD_001 passed on the Bravia per owner; BUILD_002 source candidate covers approved playback interaction, history, metadata, menus and separate Pi photo mail service. See `docs/requirements/SPRINT_005_BUILD_002.md` and `docs/testing/SPRINT_005_BUILD_002_ACCEPTANCE.md`. Android host build, live mail/metadata and physical acceptance remain pending; keep 2.4.3 rollback. Do not commit, push, install or deploy without owner approval. Recipient addresses and credentials are separate private configuration, not tracked source.
+
+## Sprint 5 BUILD_003 candidate — 2.5.1 (26)
+Owner reported all 13 BUILD_002 physical checklist items passed; 56 host tests passed. BUILD_003 combines 20-display history, divider fix and email commissioning. See requirements and acceptance records. Do not commit/push/deploy without approval.
+
+### SPRINT_005_BUILD_003A
+Photo mail transport follow-up; see docs/requirements/SPRINT_005_BUILD_003A.md. Android compilation and actual delivery still pending.
+
+## Sprint 5 final functional acceptance — December 3, 2026
+- Accepted Android version 2.5.2 / 27 (BUILD_003A). Final host regression: 63 tests, 0 failures/errors/skips; 15 suites. BUILD_002: 56 passed; BUILD_003: 61 passed. Python mail tests: 12 passed, including the trace-enabled server.
+- Owner confirmed all 13 BUILD_002 TV checks, then reported all final BUILD_003A functional checks work. Actual photo mail: HTTP 200, Pi recorded Gmail accepted 1 of 1, owner confirmed inbox receipt. Test email also received. Fine-grained edge cases not individually evidenced.
+- APK: ScreenSaver-2.5.2-BUILD003A-20261203-092120.apk, 21,155,933 bytes, local build timestamp December 3 09:24:49 EST. Reported SHA-256 BA9D1AE16AEF1CE471487DC812B3A602825B1EB7F411A110BFBBC108CB206CB7. Keep APK and signing material privately outside Git.
+- Memory snapshot: 227487 KiB app PSS, 662016 KiB system available, swap free zero (app swap PSS 48 KiB). Earlier process reported history trimmed to six. Current dream bound and running. Extended memory stability not established; observe during normal use.
+- Pi: isolated screensaver-mail.service with local private configuration; trace-enabled server reconciled with source. Do not commit recipients, credentials, tokens, private keys, certificate or request database. SMTP and original attachment delivery confirmed. Keep private config and state in protected backups.
+- Corrected trace collector at PhotoMailer/Collect-MailTrace.ps1 (relative journal time without embedded spaces); Windows execution not yet verified. No APK code change for closeout.
+- Proposed tag SPRINT_005-complete after owner authorization. No new sprint authorized. See docs/testing/SPRINT_005_FINAL_ACCEPTANCE.md for evidence and deferred tests.

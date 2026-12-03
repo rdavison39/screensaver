@@ -447,8 +447,70 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { confirmClearCache() }
         })
 
+        addInteractiveSettings(content)
         root.addView(content)
         return root
+    }
+
+    private fun addInteractiveSettings(content: LinearLayout) {
+        content.addView(TextView(this).apply { text = "Interactive ScreenSaver"; textSize = 20f; setPadding(0, dp(20), 0, dp(8)) })
+        content.addView(CheckBox(this).apply {
+            text = "Enable remote interaction (next screensaver session)"
+            isChecked = InteractiveSettings.enabled(this@MainActivity)
+            setOnCheckedChangeListener { _, checked -> InteractiveSettings.setEnabled(this@MainActivity, checked) }
+        })
+        val settings = InteractiveSettings.mail(this)
+        val url = EditText(this).apply { hint = "Email service HTTPS URL"; isSingleLine = true; setText(settings?.url.orEmpty()); isSaveEnabled = false }
+        val pin = EditText(this).apply { hint = "Server certificate SHA-256 (64 hex)"; isSingleLine = true; setText(settings?.pin.orEmpty()); isSaveEnabled = false }
+        val token = EditText(this).apply {
+            hint = "Email service access token (64 hex)"; isSingleLine = true; setText(settings?.token.orEmpty())
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            transformationMethod = PasswordTransformationMethod.getInstance(); isSaveEnabled = false
+            if (Build.VERSION.SDK_INT >= 26) importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        content.addView(url); content.addView(pin); content.addView(token)
+        content.addView(Button(this).apply {
+            text = "Save email service settings"
+            setOnClickListener {
+                val value = MailSettings(url.text.toString().trim(), pin.text.toString().trim(), token.text.toString().trim())
+                if (value.valid()) { InteractiveSettings.saveMail(this@MainActivity, value); Toast.makeText(this@MainActivity, "Email settings saved", Toast.LENGTH_SHORT).show() }
+                else Toast.makeText(this@MainActivity, "Enter HTTPS URL, certificate fingerprint and token", Toast.LENGTH_LONG).show()
+            }
+        })
+        content.addView(Button(this).apply {
+            text = "Test email to configured test recipient"
+            setOnClickListener {
+                val value = InteractiveSettings.mail(this@MainActivity)
+                if (value == null) Toast.makeText(this@MainActivity, "Save email settings first", Toast.LENGTH_SHORT).show()
+                else AlertDialog.Builder(this@MainActivity).setTitle("Send test email?")
+                    .setMessage("A test email will be sent to the configured recipient on the Raspberry Pi.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Send") { _, _ ->
+                        isEnabled = false
+                        lifecycleScope.launch {
+                            val message = try { PhotoMailer(value).test() } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { "Email test not confirmed. Check the Pi configuration and inbox." }
+                            isEnabled = true; Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                        }
+                    }.show()
+            }
+        })
+        content.addView(Button(this).apply {
+            text = "Disable photo emailing"
+            setOnClickListener { InteractiveSettings.clearMail(this@MainActivity); url.text.clear(); pin.text.clear(); token.text.clear() }
+        })
+        content.addView(Button(this).apply {
+            text = "View configured recipients"
+            setOnClickListener {
+                val value = InteractiveSettings.mail(this@MainActivity)
+                if (value == null) Toast.makeText(this@MainActivity, "Save email settings first", Toast.LENGTH_SHORT).show()
+                else lifecycleScope.launch {
+                    val names = try { PhotoMailer(value).recipients().joinToString("\n") { it.name } } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { "Unable to retrieve recipients." }
+                    AlertDialog.Builder(this@MainActivity).setTitle("Configured recipients").setMessage(names).setPositiveButton("OK", null).show()
+                }
+            }
+        })
+        content.addView(TextView(this).apply { text = "Recipients and Gmail authentication are managed on the Raspberry Pi. No Gmail password is stored here."; textSize = 14f })
     }
 
     private fun refreshStatus() {

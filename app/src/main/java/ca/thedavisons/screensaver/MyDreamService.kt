@@ -15,6 +15,8 @@ import android.service.dreams.DreamService
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
+import android.widget.Toast
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -47,6 +49,178 @@ class MyDreamService : DreamService() {
     private lateinit var fallbackBanner: TextView
     private lateinit var frameBackground: FixedPhotoBackground
     private var pendingMotion: PhotoMotion? = null
+    private data class RememberedDisplay(val image: Bitmap, val background: Bitmap?, val assets: List<String>, val split: Float?)
+    private val history = DisplayHistory<RememberedDisplay>()
+    private var interactiveController: InteractiveController? = null
+
+    // Android 10 can signal low memory while the dream remains visible. Drop older
+    // previews without recycling a bitmap which may still be attached to a view.
+    private fun trimPhotoHistory() {
+        val before = history.values().size
+        history.trimTo(6)
+        if (history.values().size < before) Log.i(TAG, "event=history_trim retained=${history.values().size}")
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE) trimPhotoHistory()
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        trimPhotoHistory()
+    }
+    private var interactiveOverlay: InteractiveOverlay? = null
+    private var paused = false
+    private var transitioning = false
+    private var manualAdvance = false
+    private var visibleSplit: Float? = null
+    private var incomingSplit: Float? = null
+    private var composedSplit: Float? = null
+    private var backClosesPanel = false
+    private val autoResume = Runnable {
+        if (interactiveController?.sending == true) { resetInteractionTimeout() }
+        else if (paused) { interactiveController?.close(); resumePlayback() }
+    }
+
+    private fun resetInteractionTimeout() {
+        handler.removeCallbacks(autoResume)
+        handler.postDelayed(autoResume, 300_000L)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val controller = interactiveController
+        val navigation = event.keyCode in listOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN)
+        if (isInteractive && event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) backClosesPanel = controller?.isOpen == true
+            if (event.action == KeyEvent.ACTION_UP) {
+                if (!event.isCanceled) {
+                    if (backClosesPanel) controller?.key(event.keyCode) else finish()
+                }
+                backClosesPanel = false
+            }
+            return true
+        }
+        if (isInteractive && controller != null && navigation) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) controller.key(event.keyCode)
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun freezePlayback() {
+        if (paused || activeImageView().drawable == null && !transitioning) return
+        paused = true
+        interactiveOverlay?.paused(true)
+        handler.removeCallbacks(slideshowRunnable)
+        if (!transitioning) {
+            cancelFrame()
+            activeImageView().animate().withEndAction(null).cancel()
+            frameBackground.pauseMotion()
+            if (history.current != null) rememberDisplay(update = true)
+        }
+        resetInteractionTimeout()
+    }
+
+    private fun resumePlayback() {
+        if (!paused) return
+        paused = false
+        manualAdvance = false
+        interactiveOverlay?.paused(false)
+        handler.removeCallbacks(autoResume)
+        frameBackground.resumeMotion()
+        if (!transitioning) {
+            if (activeImageView().drawable != null) {
+                if (pendingMotion == null) pendingMotion = PhotoMotion.choose(slideshowRandom, null)
+                startPhotoMotionOnView(activeImageView(), intervalSecondsForSlide())
+            }
+        }
+        scheduleNextFrame(intervalSecondsForSlide())
+    }
+
+    private fun rememberDisplay(update: Boolean = false) {
+        if (!isInteractive || !history.atLatest) return
+        val drawable = activeImageView().drawable ?: return
+        val w = drawable.intrinsicWidth.coerceAtLeast(1)
+        val h = drawable.intrinsicHeight.coerceAtLeast(1)
+        val scale = minOf(1f, 1600f / w, 900f / h)
+        try {
+            val image = Bitmap.createBitmap((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1), Bitmap.Config.RGB_565)
+            val old = android.graphics.Rect(drawable.bounds)
+            try { drawable.setBounds(0, 0, image.width, image.height); drawable.draw(Canvas(image)) }
+            finally { drawable.bounds = old }
+            val display = RememberedDisplay(image, frameBackground.targetBitmap(), visibleAssets.toList(), visibleSplit)
+            if (update && history.current != null) history.updateLatest(display) else history.append(display)
+        } catch (_: OutOfMemoryError) {
+            history.clear(); Log.w(TAG, "Photo history cleared due to memory pressure")
+        } catch (_: RuntimeException) {
+            history.clear(); Log.w(TAG, "Photo history snapshot unavailable")
+        }
+    }
+
+    private fun showRemembered(display: RememberedDisplay) {
+        cancelFrame()
+        for (view in listOf(primaryImageView, secondaryImageView)) view.animate().withEndAction(null).cancel()
+        activeImageView().dividerSplit = display.split
+        activeImageView().setImageBitmap(display.image)
+        resetTransitionState(activeImageView(), 1f)
+        inactiveImageView().dividerSplit = null
+        inactiveImageView().setImageDrawable(null)
+        resetTransitionState(inactiveImageView(), 0f)
+        visibleAssets = display.assets.toSet()
+        visibleSplit = display.split
+        incomingSplit = null
+        incomingAssets = emptySet()
+        fallbackBanner.visibility = View.GONE
+        frameBackground.clear()
+        display.background?.let { frameBackground.show(it, 0L) }
+        pendingMotion = null
+        if (!paused) {
+            pendingMotion = PhotoMotion.choose(slideshowRandom, null)
+            startPhotoMotionOnView(activeImageView(), intervalSecondsForSlide())
+            scheduleNextFrame(intervalSecondsForSlide())
+        }
+    }
+
+    private fun highlightPhoto(index: Int?) {
+        val overlay = interactiveOverlay ?: return
+        val view = activeImageView()
+        val image = view.drawable
+        val split = visibleSplit
+        if (index == null || split == null || image == null || view.width <= 0 || view.height <= 0) { overlay.highlight(null); return }
+        val w = image.intrinsicWidth.toFloat(); val h = image.intrinsicHeight.toFloat()
+        if (w <= 0 || h <= 0) { overlay.highlight(null); return }
+        val scale = FrameFit.scale(w, h, view.width.toFloat(), view.height.toFloat())
+        val left = (view.width - w * scale) / 2f
+        val top = (view.height - h * scale) / 2f
+        val mid = left + w * scale * split
+        val rect = if (index == 0) RectF(left, top, mid, top + h * scale) else RectF(mid, top, left + w * scale, top + h * scale)
+        if (!rect.intersect(0f, 0f, view.width.toFloat(), view.height.toFloat())) { overlay.highlight(null); return }
+        view.matrix.mapRect(rect)
+        rect.offset(view.left.toFloat(), view.top.toFloat())
+        val parent = view.parent as? View ?: return
+        if (rect.intersect(parent.paddingLeft.toFloat(), parent.paddingTop.toFloat(), (parent.width-parent.paddingRight).toFloat(), (parent.height-parent.paddingBottom).toFloat())) overlay.highlight(rect)
+        else overlay.highlight(null)
+    }
+
+    private fun previousDisplay() {
+        if (transitioning || manualAdvance) { Toast.makeText(this, "Wait for the next photo", Toast.LENGTH_SHORT).show(); return }
+        freezePlayback()
+        history.back()?.let(::showRemembered) ?: Toast.makeText(this, "No earlier photo in history", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun nextDisplay() {
+        if (transitioning || manualAdvance) { Toast.makeText(this, "Wait for the next photo", Toast.LENGTH_SHORT).show(); return }
+        history.forward()?.let { showRemembered(it); return }
+        handler.removeCallbacks(slideshowRunnable)
+        cancelFrame()
+        manualAdvance = paused
+        slideshowRunnable.run()
+    }
+
 
     private val handler = Handler(Looper.getMainLooper())
     private var serviceScope: CoroutineScope? = null
@@ -116,6 +290,9 @@ class MyDreamService : DreamService() {
     private val slideshowRunnable = object : Runnable {
 
         override fun run() {
+            if (paused && !manualAdvance) return
+            if (transitioning) { scheduleNextFrame(500L); return }
+            if (!history.atLatest) { history.forward()?.let(::showRemembered); return }
             val intervalMs = intervalSecondsForSlide()
 
             try {
@@ -169,6 +346,7 @@ class MyDreamService : DreamService() {
                 fallbackBanner.text = "Unable to display frame."
                 currentImageIndex += 1
             } finally {
+                if (manualAdvance && primaryLoadingSince == null && !transitioning) manualAdvance = false
                 scheduleNextFrame(intervalMs)
             }
         }
@@ -176,7 +354,7 @@ class MyDreamService : DreamService() {
 
     private fun scheduleNextFrame(delayMs: Long) {
         handler.removeCallbacks(slideshowRunnable)
-        if (serviceScope != null) handler.postDelayed(slideshowRunnable, delayMs)
+        if (serviceScope != null && !paused) handler.postDelayed(slideshowRunnable, delayMs)
     }
 
     override fun onAttachedToWindow() {
@@ -184,7 +362,7 @@ class MyDreamService : DreamService() {
         super.onAttachedToWindow()
         Log.d(TAG, "onAttachedToWindow")
 
-        isInteractive = false
+        isInteractive = InteractiveSettings.enabled(this)
         isFullscreen = true
 
         frameBackground = FixedPhotoBackground(this)
@@ -237,6 +415,19 @@ class MyDreamService : DreamService() {
         serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also {
             playbackImages = PlaybackImages(applicationContext, it)
         }
+        if (isInteractive) {
+            val overlay = InteractiveOverlay(this, container)
+            interactiveOverlay = overlay
+            interactiveController = InteractiveController(this, overlay, serviceScope!!,
+                assets = { visibleAssets.toList() }, pause = ::freezePlayback,
+                toggle = { if (!manualAdvance) { if (paused) resumePlayback() else freezePlayback() } },
+                previous = ::previousDisplay, next = ::nextDisplay, touch = ::resetInteractionTimeout,
+                canOpen = {
+                    val ready = !transitioning && !manualAdvance && activeImageView().drawable != null
+                    if (!ready) Toast.makeText(this, "Wait for the current photograph", Toast.LENGTH_SHORT).show()
+                    ready
+                }, highlight = ::highlightPhoto)
+        }
         ImmichSettingsStore.discoveryPreferences(this).registerOnSharedPreferenceChangeListener(sourceListener)
         Log.i(DISCOVERY_TAG, "event=startup appVersion=${BuildConfig.VERSION_NAME} buildCode=${BuildConfig.VERSION_CODE} fallbackCount=${fallbackImages.size}")
         nextRefreshAt = 0L
@@ -255,6 +446,10 @@ class MyDreamService : DreamService() {
     }
 
     private fun stopDiscovery() {
+        handler.removeCallbacks(autoResume)
+        interactiveController?.close()
+        interactiveController = null
+        interactiveOverlay = null
         handler.removeCallbacks(slideshowRunnable)
         handler.removeCallbacks(connectionRetryRunnable)
         ImmichSettingsStore.discoveryPreferences(this).unregisterOnSharedPreferenceChangeListener(sourceListener)
@@ -417,18 +612,32 @@ class MyDreamService : DreamService() {
         if ((visibleAssets + incomingAssets).any { it !in fixedPositions }) {
             cancelFrame()
             clearDisplayed()
+            scheduleNextFrame(0L)
+        } else if (history.values().any { display -> display.assets.any { it !in fixedPositions } }) {
+            history.clear()
+            if (!transitioning) rememberDisplay()
         }
         fixedNextIndex = positions[nextFixed] ?: 0
         rotation?.reconcile(ids)
     }
 
     private fun clearDisplayed() {
+        history.clear()
+        interactiveController?.close()
+        paused = false
+        transitioning = false
+        manualAdvance = false
+        handler.removeCallbacks(autoResume)
+        interactiveOverlay?.paused(false)
         frameBackground.clear()
         pendingMotion = null
         visibleAssets = emptySet()
         incomingAssets = emptySet()
+        visibleSplit = null
+        incomingSplit = null
         for (view in listOf(primaryImageView, secondaryImageView)) {
             view.animate().withEndAction(null).cancel()
+            view.dividerSplit = null
             view.setImageDrawable(null)
         }
         showingPrimaryImage = true
@@ -538,6 +747,9 @@ class MyDreamService : DreamService() {
     }
 
     private inner class SlideImageView : ImageView(this@MyDreamService) {
+        var dividerSplit: Float? = null
+            set(value) { field = value; invalidate() }
+        private val dividerPaint = android.graphics.Paint().apply { color = 0xffd6c2a4.toInt() }
         var afterDraw: (() -> Unit)? = null
         override fun onDraw(canvas: Canvas) {
             drawable?.let { image ->
@@ -554,6 +766,12 @@ class MyDreamService : DreamService() {
                         image.setBounds(0, 0, w.toInt(), h.toInt())
                         image.draw(canvas)
                     } finally { image.bounds = old; canvas.restore() }
+                    // Draw after the bitmap rather than baking a translucent line into it.
+                    // The line follows the actual seam during existing pair motion and replay.
+                    PhotoLayout.dividerX(width.toFloat(), w, scale, dividerSplit)?.let { x ->
+                        dividerPaint.strokeWidth = PhotoLayout.dividerWidth(width.toFloat())
+                        canvas.drawLine(x, 0f, x, height.toFloat(), dividerPaint)
+                    }
                 } else super.onDraw(canvas)
             }
             if (alpha <= 0f || !isShown) {
@@ -573,7 +791,7 @@ class MyDreamService : DreamService() {
         }
     }
 
-    private fun activeImageView(): ImageView {
+    private fun activeImageView(): SlideImageView {
         return if (showingPrimaryImage) primaryImageView else secondaryImageView
     }
 
@@ -618,6 +836,7 @@ class MyDreamService : DreamService() {
         nextView.alpha = 0f
 
         // Keep the active photograph visible until the replacement is decoded.
+        nextView.dividerSplit = null
         nextView.setImageDrawable(null)
         primaryLoadingSince = SystemClock.elapsedRealtime()
         val frame = frameGeneration
@@ -625,6 +844,7 @@ class MyDreamService : DreamService() {
                 if (frame == frameGeneration) primaryLoadingSince = null
                 if (frame == frameGeneration && asset in fixedPositions) {
                     incomingAssets = setOf(asset)
+                    incomingSplit = null
                     nextView.setImageDrawable(primaryDrawable)
                     fallbackBanner.visibility = View.GONE
                     runTransition(previousView, nextView, fadeDuration, intervalMs)
@@ -632,20 +852,21 @@ class MyDreamService : DreamService() {
                     scheduleNextFrame(intervalMs)
                     whenVisible(nextView, frame) {
                         recordDisplayed(asset, shuffle, config, offline)
-                        if (shouldUseSideBySide(primaryDrawable)) {
+                        if ((!paused || manualAdvance) && shouldUseSideBySide(primaryDrawable)) {
                             val companion = if (offline) offlineAsset(shuffle, false, setOf(asset))
                                 else if (shuffle != null) shuffle.nextCompanion()
                                 else orderedIds.getOrNull(fixedNextIndex)?.takeIf { it != asset }
                             if (companion != null) {
                                 loadCompanionIntoView(asset, companion, config, offline, primaryDrawable, nextView, frame, shuffle)
                                 fillPrefetch(ImmichSettingsStore.discoveryConfig(this))
-                            }
-                        }
+                            } else manualAdvance = false
+                        } else manualAdvance = false
                     }
-                }
+                } else manualAdvance = false
             }, onError = {
                 if (frame == frameGeneration) {
                     primaryLoadingSince = null
+                    manualAdvance = false
                     if (!offline && shuffle == null && connection.failure == null &&
                         orderedIds.getOrNull(fixedNextIndex) == asset) nextFixedAsset()
                     config.shuffleScope()?.let { PlaybackDiagnostics.error(it, "Unable to load a photograph") }
@@ -681,25 +902,30 @@ class MyDreamService : DreamService() {
         frame: Long,
         shuffle: ShuffleRotation?
     ) {
-        if (companion !in fixedPositions) return
+        if (companion !in fixedPositions) { manualAdvance = false; return }
         companionRequest = loadPrepared(companion, config, offline, targetView, onSuccess = { drawable ->
                 if (frame == frameGeneration && primary in fixedPositions && companion in fixedPositions) {
                     val combined = composeSideBySideBitmap(primaryDrawable, drawable, targetView.width, targetView.height)
                     if (combined != null) {
                         if (showingPrimaryImage == (targetView === primaryImageView)) {
                             visibleAssets = setOf(primary, companion)
+                            visibleSplit = composedSplit
                         } else {
                             incomingAssets = setOf(primary, companion)
+                            incomingSplit = composedSplit
                         }
+                        targetView.dividerSplit = composedSplit
                         targetView.setImageBitmap(combined)
-                        frameBackground.show(PictureFrameBackground.createPair(primaryDrawable, drawable, targetView.width, targetView.height), 400L)
+                        frameBackground.show(PictureFrameBackground.createPair(primaryDrawable, drawable, targetView.width, targetView.height), if (paused) 0L else 400L)
                         whenVisible(targetView, frame) {
                             if (!offline && shuffle != null) shuffle.displayed(primary, companion)
                             else recordDisplayed(companion, shuffle, config, offline, primary)
+                            if (!transitioning && targetView === activeImageView()) rememberDisplay(update = true)
+                            manualAdvance = false
                         }
-                    }
-                }
-            }, onError = { Log.w(TAG, "event=companion_load_failed") })
+                    } else manualAdvance = false
+                } else manualAdvance = false
+            }, onError = { if (frame == frameGeneration) manualAdvance = false; Log.w(TAG, "event=companion_load_failed") })
     }
 
     private fun recordDisplayed(asset: String, shuffle: ShuffleRotation?, config: DiscoveryConfig,
@@ -836,16 +1062,12 @@ class MyDreamService : DreamService() {
         val canvas = Canvas(output)
 
         val split = PhotoLayout.split(canvasWidth.toFloat(), leftBitmap.width.toFloat() / leftBitmap.height, rightBitmap.width.toFloat() / rightBitmap.height)
+        composedSplit = split / canvasWidth
         val leftRect = RectF(0f, 0f, split, canvasHeight.toFloat())
         val rightRect = RectF(split, 0f, canvasWidth.toFloat(), canvasHeight.toFloat())
 
         drawFitCenter(canvas, leftBitmap, leftRect, true)
         drawFitCenter(canvas, rightBitmap, rightRect, false)
-        val leftHeight = minOf(leftRect.height(), leftBitmap.height * FrameFit.scale(leftBitmap.width.toFloat(), leftBitmap.height.toFloat(), leftRect.width(), leftRect.height()))
-        val rightHeight = minOf(rightRect.height(), rightBitmap.height * FrameFit.scale(rightBitmap.width.toFloat(), rightBitmap.height.toFloat(), rightRect.width(), rightRect.height()))
-        val half = minOf(leftHeight, rightHeight) / 2f
-        canvas.drawLine(split, canvasHeight / 2f - half, split, canvasHeight / 2f + half,
-            android.graphics.Paint().apply { color = 0x99705a45.toInt(); strokeWidth = maxOf(1f, canvasWidth / 960f) })
 
         return output
     }
@@ -893,6 +1115,9 @@ class MyDreamService : DreamService() {
         val previousView = activeImageView()
         val fadeDuration = transitionDurationMs(intervalMs)
 
+        incomingAssets = emptySet()
+        incomingSplit = null
+        nextView.dividerSplit = null
         nextView.setImageResource(fallbackResId)
         nextView.alpha = 0f
         runTransition(previousView, nextView, fadeDuration, intervalMs)
@@ -904,6 +1129,7 @@ class MyDreamService : DreamService() {
         transitionDurationMs: Long,
         intervalMs: Long
     ) {
+        transitioning = true
         nextView.animate().cancel()
         previousView.animate().cancel()
 
@@ -1113,10 +1339,21 @@ class MyDreamService : DreamService() {
     private fun finishTransition(intervalMs: Long) {
         showingPrimaryImage = !showingPrimaryImage
         visibleAssets = incomingAssets
+        visibleSplit = incomingSplit
+        incomingSplit = null
         incomingAssets = emptySet()
+        inactiveImageView().dividerSplit = null
         inactiveImageView().setImageDrawable(null)
         resetTransitionState(inactiveImageView(), 0f)
-        startPhotoMotionOnView(activeImageView(), (intervalMs - transitionDurationMs(intervalMs)).coerceAtLeast(1000L))
+        transitioning = false
+        rememberDisplay()
+        if (paused) {
+            activeImageView().animate().withEndAction(null).cancel()
+            frameBackground.pauseMotion()
+            if (!manualAdvance) handler.post { if (paused && !transitioning && !manualAdvance) cancelFrame() }
+        } else startPhotoMotionOnView(activeImageView(), (intervalMs - transitionDurationMs(intervalMs)).coerceAtLeast(1000L))
+        if (manualAdvance && visibleAssets.isEmpty()) manualAdvance = false
+
     }
 
     private fun startPhotoMotionOnView(targetView: ImageView, durationMs: Long) {
