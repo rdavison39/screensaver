@@ -45,6 +45,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
+    private lateinit var settingsShell: TvSettingsShell
+    private lateinit var overviewInventory: TextView
+    private lateinit var overviewRotation: TextView
+    private lateinit var overviewDuration: TextView
+    private lateinit var overviewSource: TextView
+    private lateinit var diagnosticInventory: TextView
+    private lateinit var diagnosticEvents: TextView
+    private lateinit var diagnosticDisplayed: TextView
+    private lateinit var diagnosticSummary: TextView
     private var previewJob: Job? = null
     private var diagnosticsJob: Job? = null
     private var exportingDiagnostics = false
@@ -100,6 +109,7 @@ class MainActivity : AppCompatActivity() {
     private val transitionModeCheckboxes = linkedMapOf<SlideshowTransitionMode, CheckBox>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        setTheme(androidx.appcompat.R.style.Theme_AppCompat_NoActionBar)
         super.onCreate(savedInstanceState)
 
         setContentView(createContentView())
@@ -117,11 +127,8 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateDiagnostics()
-        if (isTvDevice) {
-            saveImmichSettingsButton.post {
-                saveImmichSettingsButton.requestFocus()
-            }
-        }
+        updateOverview()
+        if (isTvDevice && currentFocus == null) settingsShell.focusCategory()
     }
 
     override fun onPause() {
@@ -136,22 +143,26 @@ class MainActivity : AppCompatActivity() {
         apiKeyVisibilityButton.text = if (visible) "Hide API key" else "Show API key"
     }
 
-    private fun createContentView(): ScrollView {
-        val root = ScrollView(this)
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val padding = dp(20)
-            setPadding(padding, padding, padding, padding)
+    private fun createContentView(): View {
+        settingsShell = TvSettingsShell(this) { index ->
+            if (index != 4 && ::immichApiKeyInput.isInitialized) setApiKeyVisible(false)
+            if (::overviewRotation.isInitialized) updateOverview()
+            if (index == 6 && ::diagnosticsText.isInitialized) updateDiagnostics()
         }
-
-        val title = TextView(this).apply {
-            text = "${getString(R.string.app_name)} v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
-        }
-
-        val immichSectionTitle = TextView(this).apply {
-            text = "Immich Setup"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+        val overview = settingsShell.page(0, "Your photo collection and current viewing configuration.")
+        val content = settingsShell.page(1, "Choose which photographs are eligible for playback.")
+        val rotation = settingsShell.page(2, "Control how often events and similar photographs repeat.")
+        val playback = settingsShell.page(3, "Timing and transitions. Frames, motion and backgrounds are unchanged.")
+        val connection = settingsShell.page(4, "Server and authentication. Your API key is hidden by default.")
+        val interactive = settingsShell.page(5, "Remote control and photo sharing.")
+        val diagnostics = settingsShell.page(6, "Actual inventory, playback and cache statistics.")
+        val overviewCards = settingsShell.metricRow(overview)
+        overviewInventory = settingsShell.metric(overviewCards, "Eligible photographs")
+        overviewRotation = settingsShell.metric(overviewCards, "Rotation")
+        overviewDuration = settingsShell.metric(overviewCards, "Photo duration")
+        overviewSource = settingsShell.note(overview, "")
+        for ((name, index) in listOf("Photo source" to 1, "Rotation settings" to 2, "Playback & transitions" to 3, "Smart Rotation diagnostics" to 6)) {
+            overview.addView(Button(this).apply { text = name; setOnClickListener { settingsShell.select(index, true) } })
         }
 
         immichStatusText = TextView(this).apply {
@@ -161,6 +172,7 @@ class MainActivity : AppCompatActivity() {
 
         immichServerUrlInput = EditText(this).apply {
             hint = "Immich server URL (e.g. https://192.168.0.50:2283)"
+            isSaveEnabled = false
             inputType = InputType.TYPE_TEXT_VARIATION_URI
             isSingleLine = true
         }
@@ -342,7 +354,14 @@ class MainActivity : AppCompatActivity() {
         val clearButton = Button(this).apply {
             text = "Clear Immich Setup"
             setOnClickListener {
+                AlertDialog.Builder(this@MainActivity).setTitle("Clear Immich setup?")
+                    .setMessage("Remove saved connection credentials and album selection and reset transitions. Your photographs in Immich are not deleted.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Clear") { _, _ ->
+                previewJob?.cancel()
                 ImmichSettingsStore.clearAuthConfig(this@MainActivity)
+                immichServerUrlInput.text.clear()
+                immichApiKeyInput.text.clear()
+                setApiKeyVisible(false)
                 ImmichSettingsStore.saveSlideshowSettings(
                     context = this@MainActivity,
                     settings = ImmichSettingsStore.loadSlideshowSettings(this@MainActivity).copy(
@@ -350,21 +369,15 @@ class MainActivity : AppCompatActivity() {
                         enabledTransitions = SlideshowTransitionMode.values().toSet()
                     )
                 )
-                immichAlbumCheckboxes.values.forEach { it.isChecked = false }
-                transitionModeCheckboxes.values.forEach { it.isChecked = true }
+                immichAlbumListContainer.removeAllViews()
+                immichAlbumCheckboxes.clear()
+                restoreTransitionSelectionState(SlideshowTransitionMode.values().toSet())
                 previewStatusText.text = "Preview: not loaded"
                 previewImage.setImageDrawable(null)
                 previewImage.visibility = View.GONE
                 refreshStatus()
+                    }.show()
             }
-        }
-
-        val spacerTop = TextView(this).apply {
-            text = "\n"
-        }
-
-        val spacerBottom = TextView(this).apply {
-            text = "\n"
         }
 
         ImmichSettingsStore.loadAuthConfig(this)?.let { config ->
@@ -372,15 +385,17 @@ class MainActivity : AppCompatActivity() {
             immichApiKeyInput.setText(config.apiKey)
         }
 
-        content.addView(title)
-        content.addView(spacerTop)
-        content.addView(immichSectionTitle)
-        content.addView(immichStatusText)
-        content.addView(immichServerUrlInput)
-        content.addView(immichApiKeyInput)
-        content.addView(apiKeyVisibilityButton)
-        content.addView(saveImmichSettingsButton)
-        content.addView(testImmichConnectionButton)
+        settingsShell.heading(connection, "Connection")
+        settingsShell.note(connection, "Immich server URL")
+        connection.addView(immichServerUrlInput)
+        settingsShell.note(connection, "API key")
+        connection.addView(immichApiKeyInput)
+        connection.addView(apiKeyVisibilityButton)
+        connection.addView(saveImmichSettingsButton)
+        connection.addView(testImmichConnectionButton)
+        settingsShell.heading(connection, "Maintenance")
+        connection.addView(clearButton)
+        settingsShell.heading(content, "Collection")
         val sourceButton = Button(this).apply {
             text = "Photo source: ${ImmichSettingsStore.loadSlideshowSettings(this@MainActivity).source.label}"
             setOnClickListener {
@@ -414,42 +429,56 @@ class MainActivity : AppCompatActivity() {
             text = "Refresh photo inventory now"
             setOnClickListener { previewSelectedImmichSource() }
         })
+        content.addView(statusText)
+        settingsShell.heading(content, "Selected Immich albums")
         content.addView(loadImmichAlbumsButton)
         content.addView(saveImmichAlbumSelectionButton)
         content.addView(immichAlbumListContainer)
-        content.addView(shuffleCheckBox)
-        content.addView(TextView(this).apply { text = "\n" })
-        content.addView(statusText)
-        content.addView(playbackSettingsText)
+        rotation.addView(RotationControls.create(this) { enabled ->
+            shuffleCheckBox.isChecked = enabled
+            refreshStatus()
+            updateDiagnostics()
+        })
+        settingsShell.note(rotation, "Cooldown and frequency are preferences. Small or offline collections may require exceptions. Automatic blur exclusion is disabled.")
+        settingsShell.heading(content, "Preview")
         content.addView(previewStatusText)
         content.addView(previewImage)
-        content.addView(spacerBottom)
         content.addView(previewButton)
-        content.addView(intervalLabel)
-        content.addView(intervalButtons)
-        content.addView(customIntervalRow)
-        content.addView(transitionLabel)
-        content.addView(transitionHint)
-        content.addView(transitionBulkButtons)
-        content.addView(transitionButtons)
-        content.addView(clearButton)
+        settingsShell.heading(playback, "Timing")
+        playback.addView(playbackSettingsText)
+        playback.addView(intervalLabel)
+        playback.addView(intervalButtons)
+        playback.addView(customIntervalRow)
+        settingsShell.heading(playback, "Transitions")
+        playback.addView(transitionLabel)
+        playback.addView(transitionHint)
+        playback.addView(transitionBulkButtons)
+        playback.addView(transitionButtons)
+        val diagnosticCards = settingsShell.metricRow(diagnostics)
+        diagnosticInventory = settingsShell.metric(diagnosticCards, "Eligible photographs")
+        diagnosticEvents = settingsShell.metric(diagnosticCards, "Parent events (after refresh)")
+        diagnosticDisplayed = settingsShell.metric(diagnosticCards, "Displayed photo slots")
+        diagnosticSummary = settingsShell.note(diagnostics, "Awaiting live diagnostics")
+        diagnostics.addView(Button(this).apply { text = "Refresh diagnostics"; setOnClickListener { updateDiagnostics() } })
         diagnosticsText = TextView(this).apply {
             text = "Eligible photographs: Unknown"
             setPadding(0, dp(16), 0, dp(8))
         }
-        content.addView(diagnosticsText)
-        content.addView(Button(this).apply {
+        diagnostics.addView(Button(this).apply {
             text = "Export diagnostics"
             setOnClickListener { exportDiagnostics() }
         })
-        content.addView(Button(this).apply {
+        diagnostics.addView(Button(this).apply {
             text = "Clear photograph cache"
             setOnClickListener { confirmClearCache() }
         })
 
-        addInteractiveSettings(content)
-        root.addView(content)
-        return root
+        settingsShell.heading(diagnostics, "Full diagnostic report")
+        diagnostics.addView(diagnosticsText)
+        addInteractiveSettings(interactive)
+        settingsShell.setStatus(immichStatusText)
+        settingsShell.finish()
+        return settingsShell
     }
 
     private fun addInteractiveSettings(content: LinearLayout) {
@@ -468,7 +497,9 @@ class MainActivity : AppCompatActivity() {
             transformationMethod = PasswordTransformationMethod.getInstance(); isSaveEnabled = false
             if (Build.VERSION.SDK_INT >= 26) importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         }
-        content.addView(url); content.addView(pin); content.addView(token)
+        settingsShell.note(content, "Email service HTTPS URL"); content.addView(url)
+        settingsShell.note(content, "Certificate fingerprint (SHA-256)"); content.addView(pin)
+        settingsShell.note(content, "Email service access token"); content.addView(token)
         content.addView(Button(this).apply {
             text = "Save email service settings"
             setOnClickListener {
@@ -496,7 +527,13 @@ class MainActivity : AppCompatActivity() {
         })
         content.addView(Button(this).apply {
             text = "Disable photo emailing"
-            setOnClickListener { InteractiveSettings.clearMail(this@MainActivity); url.text.clear(); pin.text.clear(); token.text.clear() }
+            setOnClickListener {
+                AlertDialog.Builder(this@MainActivity).setTitle("Disable photo emailing?")
+                    .setMessage("Remove the email service connection settings from this TV. The Raspberry Pi configuration is unchanged.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Disable") { _, _ ->
+                        InteractiveSettings.clearMail(this@MainActivity); url.text.clear(); pin.text.clear(); token.text.clear()
+                    }.show()
+            }
         })
         content.addView(Button(this).apply {
             text = "View configured recipients"
@@ -527,11 +564,26 @@ class MainActivity : AppCompatActivity() {
         val transitionSummary = settings.enabledTransitions
             .sortedBy { it.displayName }
             .joinToString { it.displayName }
-        playbackSettingsText.text = "Playback: ${if (settings.shuffle) "random order" else "fixed order"} | Change every ${settings.intervalSeconds} seconds | Transitions: $transitionSummary"
+        playbackSettingsText.text = "Playback: ${if (ImmichSettingsStore.discoveryConfig(this).smart) "Smart Rotation" else if (settings.shuffle) "standard shuffle" else "fixed order"} | Change every ${settings.intervalSeconds} seconds | Transitions: $transitionSummary"
         shuffleCheckBox.isChecked = settings.shuffle
         restoreTransitionSelectionState(settings.enabledTransitions)
 
         restoreImmichAlbumSelectionState()
+        updateOverview()
+    }
+
+    private fun updateOverview() {
+        val settings = ImmichSettingsStore.loadSlideshowSettings(this)
+        val smart = ImmichSettingsStore.discoveryConfig(this).smart
+        val preset = when (RotationControls.read(this)) {
+            SmartSettings(4,20,256) -> "Low"
+            SmartSettings() -> "Balanced"
+            SmartSettings(19,5,256) -> "High"
+            else -> "Custom"
+        }
+        overviewRotation.text = if (smart) "Smart Rotation · $preset" else if (settings.shuffle) "Standard shuffle" else "Fixed order"
+        overviewDuration.text = "${settings.intervalSeconds} seconds"
+        overviewSource.text = "${settings.source.label} · ${settings.enabledTransitions.size} transitions · ${settings.selectedAlbumIds.size} selected albums"
     }
 
     private fun saveImmichSettings(): Boolean {
@@ -684,10 +736,7 @@ class MainActivity : AppCompatActivity() {
         immichAlbumCheckboxes.clear()
 
         if (albums.isEmpty()) {
-            immichAlbumListContainer.addView(TextView(this).apply {
-                text = "No Immich albums to display"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            })
+            settingsShell.note(immichAlbumListContainer, "No Immich albums to display")
             return
         }
 
@@ -704,6 +753,7 @@ class MainActivity : AppCompatActivity() {
             }
             immichAlbumCheckboxes[album.id] = checkbox
             immichAlbumListContainer.addView(checkbox)
+            settingsShell.style(checkbox)
         }
     }
 
@@ -714,7 +764,9 @@ class MainActivity : AppCompatActivity() {
 
         val selected = ImmichSettingsStore.loadSlideshowSettings(this).selectedAlbumIds
         immichAlbumCheckboxes.forEach { (albumId, checkbox) ->
+            checkbox.setOnCheckedChangeListener(null)
             checkbox.isChecked = selected.contains(albumId)
+            checkbox.setOnCheckedChangeListener { _, _ -> persistSelectedImmichAlbums(showStatus = true) }
         }
     }
 
@@ -764,6 +816,7 @@ class MainActivity : AppCompatActivity() {
 
         if (showStatus) {
             immichStatusText.text = "Immich: saved ${enabledTransitions.size} transition(s)"
+            updateOverview()
         }
     }
 
@@ -811,6 +864,8 @@ class MainActivity : AppCompatActivity() {
 
         if (showStatus) {
             immichStatusText.text = "Immich: saved ${selectedIds.size} selected album(s)"
+            statusText.text = "Selected albums: ${selectedIds.size}"
+            updateOverview()
         }
     }
 
@@ -901,17 +956,33 @@ class MainActivity : AppCompatActivity() {
         eligibleCountText.text = "Eligible photographs: " +
             if (PlaybackDiagnostics.read(config.shuffleScope().orEmpty()).loading) "Loading" else "Unknown"
         diagnosticsText.text = "Loading diagnostics…"
+        overviewInventory.text = "Loading…"
+        diagnosticInventory.text = "Loading…"
+        diagnosticEvents.text = "—"
+        diagnosticDisplayed.text = "—"
+        diagnosticSummary.text = "Loading live statistics…"
         diagnosticsJob = lifecycleScope.launch {
             try {
                 val report = DiagnosticReport.create(this@MainActivity, config)
                 if (config.sameSource(ImmichSettingsStore.discoveryConfig(this@MainActivity))) {
                     eligibleCountText.text = "Eligible photographs: ${report.inventory}"
                     diagnosticsText.text = report.details
+                    overviewInventory.text = report.inventory
+                    diagnosticInventory.text = report.inventory
+                    val enriched = report.details.contains("Smart metadata: Last complete refresh")
+                    diagnosticEvents.text = if (enriched) Regex("Parent events: ([0-9]+)").find(report.details)?.groupValues?.get(1) ?: "Unavailable" else if (config.smart) "Awaiting enrichment" else "Smart Rotation off"
+                    diagnosticDisplayed.text = Regex("Successfully displayed: ([0-9]+)").find(report.details)?.groupValues?.get(1) ?: "Unavailable"
+                    diagnosticSummary.text = report.details.lineSequence().filter { it.startsWith("Unique eligible events shown:") || it.startsWith("Photo repetition:") || it.startsWith("Duplicate repeats") || it.startsWith("Event cooldown/") || it.startsWith("Smart metadata:") }.joinToString("\n").ifBlank { "Smart statistics are unavailable in this mode." }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 diagnosticsText.text = "Diagnostics unavailable."
+                overviewInventory.text = "Unavailable"
+                diagnosticInventory.text = "Unavailable"
+                diagnosticEvents.text = "Unavailable"
+                diagnosticDisplayed.text = "Unavailable"
+                diagnosticSummary.text = "Unable to read live statistics."
             }
         }
     }

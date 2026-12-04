@@ -15,7 +15,8 @@ private const val KEY_TRANSITION_MODES = "immich_transition_modes"
 object ImmichSettingsStore {
     internal fun discoveryConfig(context: Context): DiscoveryConfig {
         val settings = loadSlideshowSettings(context)
-        return DiscoveryConfig(loadAuthConfig(context), settings.selectedAlbumIds.toList(), settings.shuffle, settings.source, settings.refreshMinutes)
+        return DiscoveryConfig(loadAuthConfig(context), settings.selectedAlbumIds.toList(), settings.shuffle, settings.source, settings.refreshMinutes,
+            discoveryPreferences(context).getBoolean("smart_rotation", false))
     }
 
     internal fun discoveryPreferences(context: Context) =

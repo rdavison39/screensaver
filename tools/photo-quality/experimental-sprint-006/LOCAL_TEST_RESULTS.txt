@@ -1,0 +1,19 @@
+test_blurred_subject_vs_sharp_background (test_quality_probe.Tests.test_blurred_subject_vs_sharp_background) ... ok
+test_calibration_no_flags_for_protected_or_unknown (test_quality_probe.Tests.test_calibration_no_flags_for_protected_or_unknown) ... ok
+test_explicit_mapping_no_outside_file (test_quality_probe.Tests.test_explicit_mapping_no_outside_file) ... ok
+test_loo_rejects_single_positive (test_quality_probe.Tests.test_loo_rejects_single_positive) ... ok
+test_low_texture_is_uncertain (test_quality_probe.Tests.test_low_texture_is_uncertain) ... ok
+test_mapping_ignores_holdout_and_ambiguity (test_quality_probe.Tests.test_mapping_ignores_holdout_and_ambiguity) ... ok
+test_no_subject_abstains (test_quality_probe.Tests.test_no_subject_abstains) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.314s
+
+OK
+Approved calibration CSV integrity: PASS (69 rows)
+Torch: 2.10.0+cpu TorchVision: 0.25.0+cpu
+Untrained model architecture + transform shape smoke test: PASS (1, 21, 520, 693) person index 15
+Real pretrained weights not downloaded or tested. No personal image data available.
+
+FIX01: Windows PowerShell native -c quoting corrected in compatibility and dependency-version commands. Both Python command strings compile and contain no embedded quotes. Compatibility command executed successfully in authoring environment: 3.13.5 (main, Jul 15 2026, 20:25:40) [GCC 14.2.0]
+Windows PowerShell execution and actual model/preview processing not tested here. No algorithm changes.

@@ -254,6 +254,13 @@ class MyDreamService : DreamService() {
     private var rotation: ShuffleRotation? = null
     private var rotationLoad: Job? = null
     private var orderedIds = emptyList<String>()
+    private var smartRotation: SmartRotation? = null
+    private var smartLoading: Job? = null
+    private var smartEnriching: Job? = null
+    private var smartNextCheck = 0L
+    private var smartGeneration = 0
+    private var smartLoadedGeneration = -1
+    private var smartFallback = false
     private var fixedNextIndex = 0
     private var fixedPositions = emptyMap<String, Int>()
     private var frameGeneration = 0L
@@ -310,17 +317,26 @@ class MyDreamService : DreamService() {
 
                 if (activeRemoteImages.isNotEmpty()) {
                     if (activeImageView().drawable != null) fallbackBanner.visibility = View.GONE
-                    val shuffle = if (config.shuffle) shuffleRotation(config) else null
-                    if (config.shuffle && shuffle == null) return
                     val offline = localPlayback()
-                    val asset = if (offline) offlineAsset(shuffle, true, visibleAssets + incomingAssets)
+                    val smart = if (config.smart) loadSmart(config, offline) else null
+                    if (config.smart && smart == null && !smartFallback) return
+                    val settings = if (smart == null) null else RotationControls.read(this@MyDreamService)
+                    val local = if (offline) cachedAssets else null
+                    val blocked = visibleAssets + incomingAssets
+                    val choice = if (settings == null) null else smart?.choose(settings, blocked, local)
+                        ?: smart?.choose(settings, emptySet(), local)
+                    val shuffle = if (config.shuffle && !config.smart) shuffleRotation(config) else null
+                    if (config.shuffle && !config.smart && shuffle == null) return
+                    val asset = if (smart != null) choice?.photo?.id
+                        else if (offline) offlineAsset(shuffle, true, blocked)
                         else if (shuffle != null) shuffle.nextPrimary() else orderedIds.getOrNull(fixedNextIndex)
                     if (asset != null) displayRemoteImageWithTransition(
                         asset = asset,
                         shuffle = shuffle,
                         config = config,
                         offline = offline,
-                        intervalMs = intervalMs
+                        intervalMs = intervalMs,
+                        smart = smart, smartChoice = choice, smartSettings = settings
                     ) else if (activeImageView().drawable == null) {
                         showRemoteStatus(if (offline) "Immich unavailable. No eligible cached photographs."
                             else "Waiting for an eligible photograph...")
@@ -455,6 +471,7 @@ class MyDreamService : DreamService() {
         ImmichSettingsStore.discoveryPreferences(this).unregisterOnSharedPreferenceChangeListener(sourceListener)
         serviceScope?.cancel()
         serviceScope = null
+        resetSmart()
         playbackImages?.close()
         playbackImages = null
         refreshJob = null
@@ -474,6 +491,7 @@ class MyDreamService : DreamService() {
     private fun maybeRefreshRemotePhotos(config: DiscoveryConfig) {
         val scope = serviceScope ?: return
         if (discovery.updateConfig(config)) {
+            resetSmart()
             refreshJob?.cancel()
             recoveryJob?.cancel()
             recoveryJob = null
@@ -608,6 +626,8 @@ class MyDreamService : DreamService() {
         clearPrefetch()
         val nextFixed = orderedIds.getOrNull(fixedNextIndex)
         orderedIds = ids
+        smartGeneration++
+        smartNextCheck = 0L
         fixedPositions = positions
         if ((visibleAssets + incomingAssets).any { it !in fixedPositions }) {
             cancelFrame()
@@ -826,7 +846,10 @@ class MyDreamService : DreamService() {
         shuffle: ShuffleRotation?,
         config: DiscoveryConfig,
         offline: Boolean,
-        intervalMs: Long
+        intervalMs: Long,
+        smart: SmartRotation? = null,
+        smartChoice: SmartChoice? = null,
+        smartSettings: SmartSettings? = null
     ) {
         val nextView = inactiveImageView()
         val previousView = activeImageView()
@@ -851,23 +874,33 @@ class MyDreamService : DreamService() {
                     // Give a slow successful load a full display interval.
                     scheduleNextFrame(intervalMs)
                     whenVisible(nextView, frame) {
-                        recordDisplayed(asset, shuffle, config, offline)
+                        if (smart != null && smartChoice != null && smartSettings != null)
+                            recordSmart(config, smart, smartChoice, smartSettings, offline)
+                        else recordDisplayed(asset, shuffle, config, offline)
                         if ((!paused || manualAdvance) && shouldUseSideBySide(primaryDrawable)) {
-                            val companion = if (offline) offlineAsset(shuffle, false, setOf(asset))
+                            val paired = if (smart != null && smartSettings != null)
+                                smart.choose(smartSettings, setOf(asset), if (offline) cachedAssets else null, asset)
+                            else null
+                            val companion = if (smart != null) paired?.photo?.id
+                                else if (config.smart) null
+                                else if (offline) offlineAsset(shuffle, false, setOf(asset))
                                 else if (shuffle != null) shuffle.nextCompanion()
                                 else orderedIds.getOrNull(fixedNextIndex)?.takeIf { it != asset }
                             if (companion != null) {
-                                loadCompanionIntoView(asset, companion, config, offline, primaryDrawable, nextView, frame, shuffle)
+                                loadCompanionIntoView(asset, companion, config, offline, primaryDrawable, nextView, frame, shuffle,
+                                    smart, paired, smartSettings)
                                 fillPrefetch(ImmichSettingsStore.discoveryConfig(this))
                             } else manualAdvance = false
                         } else manualAdvance = false
+                        if (smart != null) fillPrefetch(config)
                     }
                 } else manualAdvance = false
             }, onError = {
                 if (frame == frameGeneration) {
                     primaryLoadingSince = null
                     manualAdvance = false
-                    if (!offline && shuffle == null && connection.failure == null &&
+                    smart?.rejected(asset)
+                    if (smart == null && !offline && shuffle == null && connection.failure == null &&
                         orderedIds.getOrNull(fixedNextIndex) == asset) nextFixedAsset()
                     config.shuffleScope()?.let { PlaybackDiagnostics.error(it, "Unable to load a photograph") }
                     fallbackReason = if (connection.failure != null) "Immich unavailable. Looking for cached photographs..."
@@ -900,7 +933,10 @@ class MyDreamService : DreamService() {
         primaryDrawable: Drawable,
         targetView: SlideImageView,
         frame: Long,
-        shuffle: ShuffleRotation?
+        shuffle: ShuffleRotation?,
+        smart: SmartRotation?,
+        smartChoice: SmartChoice?,
+        smartSettings: SmartSettings?
     ) {
         if (companion !in fixedPositions) { manualAdvance = false; return }
         companionRequest = loadPrepared(companion, config, offline, targetView, onSuccess = { drawable ->
@@ -918,14 +954,19 @@ class MyDreamService : DreamService() {
                         targetView.setImageBitmap(combined)
                         frameBackground.show(PictureFrameBackground.createPair(primaryDrawable, drawable, targetView.width, targetView.height), if (paused) 0L else 400L)
                         whenVisible(targetView, frame) {
-                            if (!offline && shuffle != null) shuffle.displayed(primary, companion)
+                            if (smart != null && smartChoice != null && smartSettings != null)
+                                recordSmart(config, smart, smartChoice, smartSettings, offline, primary)
+                            else if (!offline && shuffle != null) shuffle.displayed(primary, companion)
                             else recordDisplayed(companion, shuffle, config, offline, primary)
                             if (!transitioning && targetView === activeImageView()) rememberDisplay(update = true)
                             manualAdvance = false
                         }
                     } else manualAdvance = false
                 } else manualAdvance = false
-            }, onError = { if (frame == frameGeneration) manualAdvance = false; Log.w(TAG, "event=companion_load_failed") })
+            }, onError = {
+                if (frame == frameGeneration) { manualAdvance = false; smart?.rejected(companion) }
+                Log.w(TAG, "event=companion_load_failed")
+            })
     }
 
     private fun recordDisplayed(asset: String, shuffle: ShuffleRotation?, config: DiscoveryConfig,
@@ -956,7 +997,11 @@ class MyDreamService : DreamService() {
     private fun fillPrefetch(config: DiscoveryConfig) {
         if (serviceScope == null || config.auth == null || orderedIds.isEmpty()) return
         if (!config.sameSource(ImmichSettingsStore.discoveryConfig(this)) || localPlayback()) return
-        val candidates = if (config.shuffle) shuffleRotation(config)?.upcoming(3).orEmpty()
+        val candidates = if (config.smart) {
+            if (primaryLoadingSince != null || smartLoadedGeneration != smartGeneration) return
+            val settings = RotationControls.read(this)
+            listOfNotNull(smartRotation?.choose(settings, visibleAssets + incomingAssets)?.photo?.id)
+        } else if (config.shuffle) shuffleRotation(config)?.upcoming(3).orEmpty()
             else (0 until minOf(3, orderedIds.size)).map { orderedIds[(fixedNextIndex + it) % orderedIds.size] }
         prefetched.keys.retainAll(candidates.toSet())
         if (prefetchAsset != null || prefetched.size >= 3) return
@@ -1370,6 +1415,65 @@ class MyDreamService : DreamService() {
             .setDuration(durationMs.coerceAtLeast(1000L))
             .setInterpolator(LinearInterpolator())
             .start()
+    }
+
+    private fun resetSmart() {
+        smartLoading?.cancel()
+        smartEnriching?.cancel()
+        smartLoading = null
+        smartEnriching = null
+        smartRotation = null
+        smartFallback = false
+        smartGeneration++
+        smartLoadedGeneration = -1
+        smartNextCheck = 0L
+    }
+
+    private fun loadSmart(config: DiscoveryConfig, offline: Boolean): SmartRotation? {
+        val key = config.shuffleScope() ?: return null
+        val ids = orderedIds
+        val now = SystemClock.elapsedRealtime()
+        if (!offline && now >= smartNextCheck && smartEnriching?.isActive != true) {
+            smartNextCheck = now + 300_000L
+            smartEnriching = serviceScope?.launch {
+                try {
+                    if (SmartEnrichment().refresh(applicationContext, config, ids) && ids === orderedIds) smartGeneration++
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { PlaybackDiagnostics.error(key, "Smart metadata refresh failed; retained previous data") }
+            }
+        }
+        if (smartLoadedGeneration == smartGeneration) return smartRotation
+        if (smartLoading?.isActive == true) return null
+        val generation = smartGeneration
+        smartLoading = serviceScope?.launch {
+            try {
+                val loaded = withContext(Dispatchers.IO) {
+                    SmartPlaybackWriter.flush()
+                    SmartStore(applicationContext).use { it.load(key, ids).rotation }
+                }
+                if (ids === orderedIds) {
+                    smartRotation = loaded
+                    smartLoadedGeneration = generation
+                    smartFallback = false
+                    if (activeImageView().drawable == null && !manualAdvance) scheduleNextFrame(0)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                smartFallback = true
+                smartLoadedGeneration = generation
+                smartRotation = null
+                PlaybackDiagnostics.error(key, "Smart history unavailable; playing fixed order")
+            }
+        }
+        return null
+    }
+
+    private fun recordSmart(config: DiscoveryConfig, smart: SmartRotation, choice: SmartChoice, settings: SmartSettings,
+        offline: Boolean, primary: String? = null) {
+        val key = config.shuffleScope() ?: return
+        val display = smart.displayed(choice, offline, primary)
+        SmartPlaybackWriter.record(applicationContext, key, choice, display, settings.similarity)
+        PlaybackDiagnostics.update(key) { it.copy(offline = offline) }
     }
 
     private fun shuffleRotation(config: DiscoveryConfig): ShuffleRotation? {

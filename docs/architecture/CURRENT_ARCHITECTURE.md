@@ -117,3 +117,16 @@ cache and recovery behavior must be preserved.
 
 Configuration is deferred to BUILD_002.
 See the Sprint 004 requirements and acceptance record.
+
+## Sprint 006 BUILD_001 candidate
+
+Smart Rotation is opt-in. RotationControls exposes fixed, shuffle and Smart modes. Only Smart mode uses the event policy. MyDreamService reserves an eligible asset and records it only from its successful visibility callback. Source changes cancel obsolete loading. Standard and fixed playback retain their previous paths.
+
+SmartEvents groups capture instants and GPS into parent events, with up to 40 items in each child. Immich duplicate IDs are independent. SmartRotation applies weighted parent scheduling, prioritized overdue parents, child and photo exposure debt, and deterministic soft-constraint relaxation. A known same-duplicate companion is ineligible and may leave the primary alone.
+
+SmartStore is a separate SQLite sidecar, keyed by the existing source and credential scope. The active source inventory is still the eligibility authority. Event enrichment uses bounded cursor searches on an IO worker, without loading people metadata. Successful updates are published transactionally. Rotation reads and writes run off the main looper, with bounded recent display history and per-asset exposure state. The existing recovery and cache limits remain in force. The existing SQLite files retain their original formats.
+
+
+## Sprint 6 BUILD_003 candidate
+
+Smart Rotation is the only integrated Sprint 6 feature. Quality analysis was not validated and is not integrated; no quality index or permanent Pi service. Candidate scans further only when a zero-penalty choice has not been found, skipping parents unable to improve the best rank. History write errors are surfaced in playback diagnostics; physical resource/persistence validation remains required.

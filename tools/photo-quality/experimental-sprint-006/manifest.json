@@ -1,0 +1,13 @@
+{
+  "build": "SPRINT_006_BUILD_002",
+  "scope": "internal calibration gate 1; observation only",
+  "base": "SPRINT_006_BUILD_001 (2.6.0-dev1)",
+  "files": {
+    "LOCAL_TEST_RESULTS.txt": "03f05d36e97c01da73a16afea1d5fe7d635f11667a2b323deb7288d3583edf56",
+    "README.md": "b9fb16ee9707518c083dae070ec5ba7846769de89153f08d98b525100563d839",
+    "Run-Calibrate.ps1": "e746cbec4cdb7b60b90c1aeadc5b55188bfa9e0db60311c55fa95294e9225543",
+    "quality_probe.py": "a71cfe3fa48d570eb957c84b976d95f831a55e30bf2309f914beca61cbcbe34c",
+    "test_quality_probe.py": "5206d357ae39c420b2bb7ab9505aa2ed0d03ebb24e289045fddb1bce0ede9d92"
+  },
+  "launcher_revision": "FIX01"
+}

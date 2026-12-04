@@ -4,10 +4,16 @@
         <exclude domain="sharedpref" path="immich_prefs.xml" />
         <exclude domain="sharedpref" path="interactive_private.xml" />
         <exclude domain="sharedpref" path="server_contact_history.xml" />
+        <exclude domain="database" path="smart_rotation.db" />
+        <exclude domain="database" path="smart_rotation.db-wal" />
+        <exclude domain="database" path="smart_rotation.db-shm" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="immich_prefs.xml" />
         <exclude domain="sharedpref" path="interactive_private.xml" />
         <exclude domain="sharedpref" path="server_contact_history.xml" />
+        <exclude domain="database" path="smart_rotation.db" />
+        <exclude domain="database" path="smart_rotation.db-wal" />
+        <exclude domain="database" path="smart_rotation.db-shm" />
     </device-transfer>
 </data-extraction-rules>

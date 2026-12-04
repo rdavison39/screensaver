@@ -20,7 +20,7 @@ internal object DiagnosticReport {
         val cache = (photoCache ?: PhotoStorage.cache(context)).stats(scope, eligible)
         val state = PlaybackDiagnostics.read(scope)
         val lastContact = ServerContactHistory.read(context, scope) ?: saved?.savedAt
-        val shuffle = if (config.shuffle && scope.isNotEmpty() && saved != null)
+        val shuffle = if (config.shuffle && !config.smart && scope.isNotEmpty() && saved != null)
             ShuffleDatabase(context).use { it.progress(scope).read() } else null
         val displayed = shuffle?.used?.count { it in eligible }
 
@@ -47,7 +47,10 @@ internal object DiagnosticReport {
             appendLine("Recent failure: ${state.failure ?: state.recentFailure ?: "Unavailable"}")
             appendLine("Offline playback: ${if (state.offline) "Yes" else "No"}")
             appendLine("Offline repeat: ${if (state.repeating) "Yes" else "No"}")
-            if (shuffle != null && displayed != null) {
+            if (config.smart && scope.isNotEmpty()) {
+                SmartPlaybackWriter.flush()
+                appendLine(SmartStore(context).use { it.diagnostics(scope, eligible) })
+            } else if (shuffle != null && displayed != null) {
                 appendLine("Shuffle cycle: ${shuffle.cycle}")
                 appendLine("Shuffle displayed: $displayed of ${eligible.size}")
                 appendLine("Shuffle remaining: ${eligible.size - displayed}")

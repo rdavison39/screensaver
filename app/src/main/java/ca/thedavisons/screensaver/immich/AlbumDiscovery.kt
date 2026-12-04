@@ -14,7 +14,8 @@ internal data class DiscoveryConfig(
     val albums: List<String>,
     val shuffle: Boolean,
     val source: PhotoSource = PhotoSource.ALBUMS,
-    val refreshMinutes: Int = 60
+    val refreshMinutes: Int = 60,
+    val smart: Boolean = false
 ) {
     fun hasSelection() = source != PhotoSource.ALBUMS || albums.isNotEmpty()
     fun sameSource(other: DiscoveryConfig) = auth == other.auth && source == other.source && (source != PhotoSource.ALBUMS || albums.toSet() == other.albums.toSet())

@@ -229,3 +229,15 @@ Photo mail transport follow-up; see docs/requirements/SPRINT_005_BUILD_003A.md. 
 - Pi: isolated screensaver-mail.service with local private configuration; trace-enabled server reconciled with source. Do not commit recipients, credentials, tokens, private keys, certificate or request database. SMTP and original attachment delivery confirmed. Keep private config and state in protected backups.
 - Corrected trace collector at PhotoMailer/Collect-MailTrace.ps1 (relative journal time without embedded spaces); Windows execution not yet verified. No APK code change for closeout.
 - Proposed tag SPRINT_005-complete after owner authorization. No new sprint authorized. See docs/testing/SPRINT_005_FINAL_ACCEPTANCE.md for evidence and deferred tests.
+
+## Sprint 006 BUILD_001 candidate
+
+Version 2.6.0-dev1 (28), based on the accepted 2.5.2/27 commit. Candidate work is isolated in Downloads. See the BUILD_001 requirements, acceptance record and standalone development report. Review and accept BUILD_001 before any BUILD_002 quality work. Physical TV and complete integrated acceptance belong to BUILD_003. Do not install, publish or commit this candidate without separate approval.
+
+## Sprint 6 BUILD_003 candidate handover
+
+Smart Rotation only. Owner approved deferral of automatic blur exclusion after three failed calibration approaches; AI experiment 003.2 and BUILD_002 calibration artifacts remain local, holdout untouched. BUILD_003 2.6.0 (29) is an unaccepted candidate until full regression, connected instrumentation and physical Bravia acceptance. See docs/requirements/SPRINT_006_BUILD_003.md and docs/testing/SPRINT_006_BUILD_003_ACCEPTANCE.md. Do not publish or alter production before acceptance.
+
+
+## SPRINT_007_BUILD_001 candidate
+Approved TV settings prototype; isolated native implementation. Sprint 6 physical acceptance and Git closeout remain pending. UI compile and device acceptance pending. Blur exclusion deferred.
