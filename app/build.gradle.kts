@@ -15,8 +15,8 @@ android {
         applicationId = "ca.thedavisons.screensaver"
         minSdk = 24
         targetSdk = 36
-        versionCode = 30
-        versionName = "2.7.0-dev1"
+        versionCode = 32
+        versionName = "2.8.0-dev2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

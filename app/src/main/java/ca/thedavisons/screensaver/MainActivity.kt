@@ -46,6 +46,9 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
     private lateinit var settingsShell: TvSettingsShell
+    private lateinit var musicSettings: SpotifyMusicSettings
+    private var initialCategory=0
+    private var initialScroll=0
     private lateinit var overviewInventory: TextView
     private lateinit var overviewRotation: TextView
     private lateinit var overviewDuration: TextView
@@ -112,12 +115,36 @@ class MainActivity : AppCompatActivity() {
         setTheme(androidx.appcompat.R.style.Theme_AppCompat_NoActionBar)
         super.onCreate(savedInstanceState)
 
+        initialCategory=savedInstanceState?.getInt("settings_category") ?: 0
+        initialScroll=savedInstanceState?.getInt("settings_scroll") ?: 0
         setContentView(createContentView())
         refreshStatus()
         ImmichSettingsStore.discoveryPreferences(this).registerOnSharedPreferenceChangeListener(previewSourceListener)
         Log.i(DISCOVERY_TAG, "event=startup component=setup appVersion=${BuildConfig.VERSION_NAME} buildCode=${BuildConfig.VERSION_CODE}")
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        if(::settingsShell.isInitialized) { outState.putInt("settings_category",settingsShell.selectedCategory()); outState.putInt("settings_scroll",settingsShell.scrollPosition()) }
+        super.onSaveInstanceState(outState)
+    }
+    private fun launchScreenSaver() {
+        // Android's system activity starts the configured DreamService. Never simulate it or change system settings.
+        val configured=runCatching { android.provider.Settings.Secure.getString(contentResolver,"screensaver_components") }.getOrNull()
+        val ours=android.content.ComponentName(this,MyDreamService::class.java)
+        val matches=configured?.split(',')?.mapNotNull { android.content.ComponentName.unflattenFromString(it.trim()) }
+        if(matches?.size==1 && matches.first()==ours) {
+            try {
+                startActivity(android.content.Intent(android.content.Intent.ACTION_MAIN).setComponent(android.content.ComponentName("com.android.systemui","com.android.systemui.Somnambulator")))
+                return
+            } catch (_: Exception) { /* Sony may not expose this activity. */ }
+        }
+        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Start ScreenSaver")
+            .setMessage("The TV did not expose a verified direct launch for this screensaver. Open Android's screensaver settings, select ScreenSaver if needed, and choose Start now. Your saved settings are unchanged.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Open TV settings") { _,_ ->
+                try { startActivity(android.content.Intent(android.provider.Settings.ACTION_DREAM_SETTINGS)) }
+                catch (_: Exception) { Toast.makeText(this,"Open the TV's screensaver settings using the Sony remote.",Toast.LENGTH_LONG).show() }
+            }.show()
+    }
     override fun onDestroy() {
         ImmichSettingsStore.discoveryPreferences(this).unregisterOnSharedPreferenceChangeListener(previewSourceListener)
         if (previewLoader.isInitialized()) previewLoader.value.shutdown()
@@ -148,6 +175,7 @@ class MainActivity : AppCompatActivity() {
             if (index != 4 && ::immichApiKeyInput.isInitialized) setApiKeyVisible(false)
             if (::overviewRotation.isInitialized) updateOverview()
             if (index == 6 && ::diagnosticsText.isInitialized) updateDiagnostics()
+            if (index == 7 && ::musicSettings.isInitialized) musicSettings.onSelected()
         }
         val overview = settingsShell.page(0, "Your photo collection and current viewing configuration.")
         val content = settingsShell.page(1, "Choose which photographs are eligible for playback.")
@@ -156,6 +184,7 @@ class MainActivity : AppCompatActivity() {
         val connection = settingsShell.page(4, "Server and authentication. Your API key is hidden by default.")
         val interactive = settingsShell.page(5, "Remote control and photo sharing.")
         val diagnostics = settingsShell.page(6, "Actual inventory, playback and cache statistics.")
+        val music = settingsShell.page(7, "Optional Spotify music while your photographs are displayed.")
         val overviewCards = settingsShell.metricRow(overview)
         overviewInventory = settingsShell.metric(overviewCards, "Eligible photographs")
         overviewRotation = settingsShell.metric(overviewCards, "Rotation")
@@ -476,8 +505,10 @@ class MainActivity : AppCompatActivity() {
         settingsShell.heading(diagnostics, "Full diagnostic report")
         diagnostics.addView(diagnosticsText)
         addInteractiveSettings(interactive)
+        musicSettings=SpotifyMusicSettings(this, settingsShell, music)
         settingsShell.setStatus(immichStatusText)
-        settingsShell.finish()
+        settingsShell.finish(initialCategory,initialScroll)
+        settingsShell.addStartButton { launchScreenSaver() }
         return settingsShell
     }
 
@@ -998,7 +1029,7 @@ class MainActivity : AppCompatActivity() {
                     File(noBackupFilesDir, DIAGNOSTIC_FILE).writeText(report.details)
                 }
                 try {
-                    saveDiagnostics.launch(DIAGNOSTIC_FILE)
+                    saveDiagnostics.launch("screen-saver-diagnostics.txt")
                 } catch (_: android.content.ActivityNotFoundException) {
                     if (Build.VERSION.SDK_INT >= 29) {
                         val name = withContext(Dispatchers.IO) { saveDiagnosticsToDownloads(report.details) }
@@ -1020,7 +1051,7 @@ class MainActivity : AppCompatActivity() {
 
     @androidx.annotation.RequiresApi(29)
     private fun saveDiagnosticsToDownloads(report: String): String {
-        val name = "screensaver-diagnostics-${System.currentTimeMillis()}.txt"
+        val name = "screen-saver-diagnostics-${System.currentTimeMillis()}.txt"
         val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")

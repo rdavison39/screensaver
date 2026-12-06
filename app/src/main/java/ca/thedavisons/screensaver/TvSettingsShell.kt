@@ -20,7 +20,8 @@ import android.widget.TextView
 
 /** Presentation only. Categories retain their views and do not save preferences. */
 internal class TvSettingsShell(context: Context, private val changed: (Int) -> Unit) : LinearLayout(context) {
-    private val names = listOf("Overview", "Photo source", "Smart Rotation", "Playback", "Immich connection", "Remote & email", "Diagnostics")
+    private val names = listOf("Overview", "Photo source", "Smart Rotation", "Playback", "Immich connection", "Remote & email", "Diagnostics", "Background Music")
+    private val header = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     private val nav = mutableListOf<Button>()
     private val pages = linkedMapOf<Int, ScrollView>()
     private val body = FrameLayout(context)
@@ -33,15 +34,16 @@ internal class TvSettingsShell(context: Context, private val changed: (Int) -> U
     private var current = 0
     private var ready = false
     private var handledBack = false
+    private var rebuilding = false
+    private var startButton: Button? = null
     private fun dp(n: Int) = (n * resources.displayMetrics.density + .5f).toInt()
 
     init {
         orientation = VERTICAL
         setBackgroundColor(backgroundColor)
         setPadding(dp(24), dp(14), dp(24), dp(12))
-        val header = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         header.addView(label("ScreenSaver", 26f, primary, true), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(label("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})  ·  SPRINT_007_BUILD_001", 13f, muted))
+        header.addView(label("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})  ·  SPRINT_008_BUILD_002", 13f, muted))
         addView(header)
         val divider = View(context).apply { setBackgroundColor(Color.rgb(52,67,84)) }
         addView(divider, LayoutParams(LayoutParams.MATCH_PARENT,dp(1)).apply { topMargin=dp(9); bottomMargin=dp(9) })
@@ -53,7 +55,7 @@ internal class TvSettingsShell(context: Context, private val changed: (Int) -> U
                 text = "0${index+1}   $name"
                 contentDescription = name
                 setOnClickListener { select(index, true) }
-                setOnFocusChangeListener { _, focused -> if (focused && ready) select(index, false) }
+                setOnFocusChangeListener { _, focused -> if (focused && ready && !rebuilding) select(index, false) }
             }
             nav.add(b); sidebar.addView(b); style(b)
         }
@@ -71,6 +73,31 @@ internal class TvSettingsShell(context: Context, private val changed: (Int) -> U
         addView(footer, LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT))
     }
 
+    fun addStartButton(start: () -> Unit) {
+        val button=Button(context).apply { id=View.generateViewId(); text="▶  Start ScreenSaver"; contentDescription="Start ScreenSaver"; setOnClickListener { start() } }
+        startButton=button
+        nav.first().nextFocusUpId=button.id
+        button.nextFocusDownId=nav[current].id
+        header.addView(button,LayoutParams(LayoutParams.WRAP_CONTENT,LayoutParams.WRAP_CONTENT).apply { marginStart=dp(12) }); style(button)
+        button.background=StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused),shape(Color.rgb(35,118,77),Color.rgb(172,243,201),3))
+            addState(intArrayOf(),shape(Color.rgb(30,94,65)))
+        }
+    }
+    fun preservePage(action: ()->Unit) {
+        val category=current; val position=scrollPosition(); val focused=findFocus()
+        rebuilding=true
+        try { action() } finally { rebuilding=false }
+        if(current!=category) select(category,false)
+        if(focused!=null && focused.isAttachedToWindow && focused.isFocusable && focused.isShown) focused.requestFocus()
+        else if(nav.any { it===findFocus() } && findFocus()!==nav[category]) focusCategory()
+        pages[category]?.post { if(current==category) pages[category]?.scrollTo(0,position) }
+    }
+    fun selectedCategory()=current
+    fun scrollPosition()=pages[current]?.scrollY ?: 0
+    fun restoreCategory(index:Int, scroll:Int=0) {
+        select(index,false); pages[current]?.post { pages[current]?.scrollTo(0,scroll) }
+    }
     fun page(index: Int, description: String): LinearLayout {
         val scroll=ScrollView(context).apply { isFillViewport=true; isFocusable=false; visibility=GONE; clipToPadding=false }
         val panel=LinearLayout(context).apply { orientation=VERTICAL; setPadding(dp(12),dp(3),dp(10),dp(14)) }
@@ -109,16 +136,17 @@ internal class TvSettingsShell(context: Context, private val changed: (Int) -> U
         text.setPadding(dp(8),dp(5),dp(8),0)
         footer.addView(text)
     }
-    fun finish() {
+    fun finish(initialCategory:Int=0, initialScroll:Int=0) {
         pages.values.forEach { style(it) }
         ready=true
-        select(0,false)
-        post { if (findFocus()==null) focusCategory() }
+        select(initialCategory.coerceIn(0,names.lastIndex),false)
+        post { focusCategory(); pages[current]?.scrollTo(0,initialScroll) }
     }
     fun select(index: Int, enter: Boolean) {
         if (!pages.containsKey(index)) return
         val different=current!=index
         current=index
+        startButton?.nextFocusDownId=nav[index].id
         pages.forEach { (i,view) -> view.visibility=if(i==index) VISIBLE else GONE }
         nav.forEachIndexed { i, b -> b.isSelected=i==index }
         if(different || !enter) changed(index)

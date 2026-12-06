@@ -52,6 +52,7 @@ class MyDreamService : DreamService() {
     private data class RememberedDisplay(val image: Bitmap, val background: Bitmap?, val assets: List<String>, val split: Float?)
     private val history = DisplayHistory<RememberedDisplay>()
     private var interactiveController: InteractiveController? = null
+    private var musicSession: SpotifyMusicSession? = null
 
     // Android 10 can signal low memory while the dream remains visible. Drop older
     // previews without recycling a bitmap which may still be attached to a view.
@@ -80,6 +81,7 @@ class MyDreamService : DreamService() {
     private var incomingSplit: Float? = null
     private var composedSplit: Float? = null
     private var backClosesPanel = false
+    private var backClosesMusic = false
     private val autoResume = Runnable {
         if (interactiveController?.sending == true) { resetInteractionTimeout() }
         else if (paused) { interactiveController?.close(); resumePlayback() }
@@ -95,17 +97,28 @@ class MyDreamService : DreamService() {
         val navigation = event.keyCode in listOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN)
         if (isInteractive && event.keyCode == KeyEvent.KEYCODE_BACK) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) backClosesPanel = controller?.isOpen == true
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                backClosesMusic = musicSession?.isOpen == true
+                backClosesPanel = controller?.isOpen == true
+            }
             if (event.action == KeyEvent.ACTION_UP) {
                 if (!event.isCanceled) {
-                    if (backClosesPanel) controller?.key(event.keyCode) else finish()
+                    if (backClosesMusic) musicSession?.key(event.keyCode)
+                    else if (backClosesPanel) controller?.key(event.keyCode) else finish()
                 }
                 backClosesPanel = false
+                backClosesMusic = false
             }
             return true
         }
         if (isInteractive && controller != null && navigation) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) controller.key(event.keyCode)
+            if (event.action == KeyEvent.ACTION_DOWN && (event.repeatCount == 0 ||
+                    (musicSession?.isOpen == true && event.keyCode in listOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)))) {
+                val music = musicSession
+                if (music?.isOpen == true) music.key(event.keyCode)
+                else if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && controller.isOpen.not() && music != null) music.open()
+                else controller.key(event.keyCode)
+            }
             return true
         }
         return super.dispatchKeyEvent(event)
@@ -444,6 +457,8 @@ class MyDreamService : DreamService() {
                     ready
                 }, highlight = ::highlightPhoto)
         }
+        musicSession = SpotifyMusicSession(this, container)
+        musicSession?.begin()
         ImmichSettingsStore.discoveryPreferences(this).registerOnSharedPreferenceChangeListener(sourceListener)
         Log.i(DISCOVERY_TAG, "event=startup appVersion=${BuildConfig.VERSION_NAME} buildCode=${BuildConfig.VERSION_CODE} fallbackCount=${fallbackImages.size}")
         nextRefreshAt = 0L
@@ -461,7 +476,15 @@ class MyDreamService : DreamService() {
         super.onDetachedFromWindow()
     }
 
+    override fun onDestroy() {
+        musicSession?.end()
+        musicSession = null
+        super.onDestroy()
+    }
+
     private fun stopDiscovery() {
+        musicSession?.end()
+        musicSession = null
         handler.removeCallbacks(autoResume)
         interactiveController?.close()
         interactiveController = null
