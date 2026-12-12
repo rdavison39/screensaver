@@ -115,10 +115,14 @@ class MainActivity : AppCompatActivity() {
         setTheme(androidx.appcompat.R.style.Theme_AppCompat_NoActionBar)
         super.onCreate(savedInstanceState)
 
-        initialCategory=savedInstanceState?.getInt("settings_category") ?: 0
+        initialCategory=savedInstanceState?.getInt("settings_category") ?: intent.getIntExtra("settings_category",0).coerceIn(0,7)
         initialScroll=savedInstanceState?.getInt("settings_scroll") ?: 0
         setContentView(createContentView())
         refreshStatus()
+        if(intent.getBooleanExtra("spotify_add_account",false) && savedInstanceState==null) {
+            intent.removeExtra("spotify_add_account")
+            window.decorView.post { if(!isDestroyed) musicSettings.beginPhoneFromOverlay() }
+        }
         ImmichSettingsStore.discoveryPreferences(this).registerOnSharedPreferenceChangeListener(previewSourceListener)
         Log.i(DISCOVERY_TAG, "event=startup component=setup appVersion=${BuildConfig.VERSION_NAME} buildCode=${BuildConfig.VERSION_CODE}")
     }

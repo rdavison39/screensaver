@@ -43,7 +43,7 @@ internal class TvSettingsShell(context: Context, private val changed: (Int) -> U
         setBackgroundColor(backgroundColor)
         setPadding(dp(24), dp(14), dp(24), dp(12))
         header.addView(label("ScreenSaver", 26f, primary, true), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(label("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})  ·  SPRINT_008_BUILD_002", 13f, muted))
+        header.addView(label("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})  ·  SPRINT_008_BUILD_003", 13f, muted))
         addView(header)
         val divider = View(context).apply { setBackgroundColor(Color.rgb(52,67,84)) }
         addView(divider, LayoutParams(LayoutParams.MATCH_PARENT,dp(1)).apply { topMargin=dp(9); bottomMargin=dp(9) })

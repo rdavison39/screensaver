@@ -93,6 +93,10 @@ class MyDreamService : DreamService() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if(event.keyCode in listOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE, KeyEvent.KEYCODE_MUTE)) {
+            if(event.action==KeyEvent.ACTION_DOWN) musicSession?.userVolume()
+            return super.dispatchKeyEvent(event)
+        }
         val controller = interactiveController
         val navigation = event.keyCode in listOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN)
@@ -457,7 +461,13 @@ class MyDreamService : DreamService() {
                     ready
                 }, highlight = ::highlightPhoto)
         }
-        musicSession = SpotifyMusicSession(this, container)
+        musicSession = SpotifyMusicSession(this, container, { addAccount ->
+            // Launch while the dream is visible, then finish so it cannot cover Settings.
+            try {
+                startActivity(android.content.Intent(this,MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("settings_category",7).putExtra("spotify_add_account",addAccount))
+                finish()
+            } catch (_:Exception) { Toast.makeText(this,"Open ScreenSaver settings from TV Home.",Toast.LENGTH_LONG).show() }
+        }) { interactiveController?.isOpen == true }
         musicSession?.begin()
         ImmichSettingsStore.discoveryPreferences(this).registerOnSharedPreferenceChangeListener(sourceListener)
         Log.i(DISCOVERY_TAG, "event=startup appVersion=${BuildConfig.VERSION_NAME} buildCode=${BuildConfig.VERSION_CODE} fallbackCount=${fallbackImages.size}")

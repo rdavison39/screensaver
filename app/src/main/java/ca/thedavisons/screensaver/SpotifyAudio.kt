@@ -29,6 +29,7 @@ import javax.crypto.spec.GCMParameterSpec
 internal object SpotifyAudio {
     const val DEFAULT_DEVICE = "Sony Bravia 4k UR2 - family room"
     private const val CLIENT_ID = "c3d141fdefa542c781783a31922c644a"
+    private const val PHONE_REDIRECT = "https://screensaver.thedavisons.ca/spotify/callback"
     private const val REDIRECT = "http://127.0.0.1:8888/callback"
     private const val KEY_ALIAS = "screensaver_spotify_refresh_v1"
     private val executor = Executors.newSingleThreadExecutor()
@@ -48,13 +49,66 @@ internal object SpotifyAudio {
     fun savedAccount(c: Context): SpotifyAccount? = prefs(c).let { p ->
         p.getString("account_id", null)?.takeIf { it.isNotBlank() }?.let { SpotifyAccount(it,p.getString("account_name", "Unknown").orEmpty()) }
     }
+    private val preferenceKeys = listOf("playlist", "name", "device", "enabled", "shuffle", "account_name", "authorized_date", "renew_required")
+    private fun accountKey(id: String) = b64(MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8)))
+    private fun accountFile(c: Context, id: String) = privateFile(c,"spotify_account_${accountKey(id)}.enc")
+    private fun refreshFile(c: Context):File {
+        val a=savedAccount(c) ?: return privateFile(c,"spotify_refresh.enc")
+        val f=accountFile(c,a.id)
+        return if(f.exists() || a.id in prefs(c).getStringSet("accounts",emptySet()).orEmpty()) f else privateFile(c,"spotify_refresh.enc")
+    }
+    fun accounts(c: Context): List<SpotifyAccount> {
+        val p=prefs(c); val ids=p.getStringSet("accounts",emptySet()).orEmpty().toMutableSet()
+        savedAccount(c)?.let { ids.add(it.id) }
+        return ids.sorted().map { id -> SpotifyAccount(id, if(savedAccount(c)?.id==id) savedAccount(c)!!.name else p.getString("account_${accountKey(id)}_account_name",id).orEmpty()) }
+    }
+    private fun archiveActive(c: Context) {
+        val a=savedAccount(c) ?: return; val p=prefs(c); val prefix="account_${accountKey(a.id)}_"
+        val legacy=privateFile(c,"spotify_refresh.enc"); val target=accountFile(c,a.id)
+        if(!target.exists() && legacy.exists()) {
+            val f=AtomicFile(target); val out=f.startWrite()
+            try { out.write(AtomicFile(legacy).readFully()); f.finishWrite(out) } catch(e:Exception) { f.failWrite(out); throw e }
+        }
+        val e=p.edit().putStringSet("accounts",p.getStringSet("accounts",emptySet()).orEmpty()+a.id)
+        preferenceKeys.forEach { k -> when(val v=p.all[k]) { is String -> e.putString(prefix+k,v); is Boolean -> e.putBoolean(prefix+k,v); else -> e.remove(prefix+k) } }
+        if(!e.commit()) fail("Could not preserve account preferences.")
+        if(target.exists()) AtomicFile(legacy).delete()
+    }
+    fun switchAccount(c: Context, id: String) {
+        if(savedAccount(c)?.id==id) return
+        val a=accounts(c).firstOrNull { it.id==id } ?: fail("Unknown saved account.")
+        if(!accountFile(c,id).exists()) fail("Account needs authorization.")
+        archiveActive(c); activateAccount(c,a)
+    }
+    private fun activateAccount(c: Context,a: SpotifyAccount) {
+        val p=prefs(c); val prefix="account_${accountKey(a.id)}_"; val e=p.edit()
+        preferenceKeys.forEach { k -> e.remove(k); when(val v=p.all[prefix+k]) { is String -> e.putString(k,v); is Boolean -> e.putBoolean(k,v) } }
+        e.putString("account_id",a.id).putString("account_name",a.name).putStringSet("accounts",p.getStringSet("accounts",emptySet()).orEmpty()+a.id)
+        if(!e.commit()) fail("Could not activate account.")
+        access=""; accessUntil=0; retryAfter=0
+    }
+    fun authorizationDate(c: Context)=prefs(c).getString("authorized_date",null)
+    fun renewalStatus(c: Context): String {
+        if(prefs(c).getBoolean("renew_required",false)) return "Authorization must be renewed."
+        val date=authorizationDate(c) ?: return "Original authorization date unknown. Renew to establish a date."
+        val expiry=SpotifyRenewal.estimatedExpiry(date)
+        return "Estimated renewal date: $expiry"
+    }
+    fun syncReminderDate(c:Context) {
+        val a=savedAccount(c) ?: return; val date=authorizationDate(c) ?: return; val mail=InteractiveSettings.mail(c) ?: return
+        runCatching { kotlinx.coroutines.runBlocking { val m=PhotoMailer(mail); val ids=m.reminderRecipients(a.id); if(ids.isNotEmpty()) m.saveReminder(a,date,ids.toList()) } }.onFailure { lastMonitor="Account saved; reminder synchronization failed. Open reminder settings to retry." }
+    }
+    fun needsRenewal(c:Context)=prefs(c).getBoolean("renew_required",false)
+    fun warning(c:Context):String? = if(needsRenewal(c)) "Spotify authorization needs renewal. Open Settings to scan a new code." else authorizationDate(c)?.let { SpotifyRenewal.warning(it) }
     private fun clearSelection(c: Context) { prefs(c).edit().remove("playlist").remove("name").putBoolean("enabled",false).apply() }
     private fun rememberAccount(c: Context, account: SpotifyAccount) { prefs(c).edit().putString("account_id",account.id).putString("account_name",account.name).apply() }
     private fun clearPairFiles(c: Context) { listOf("spotify_pair_pending.json","spotify_pair_response.json","spotify_pair_request.json").forEach { privateFile(c,it).delete() } }
     fun disconnect(c: Context) {
         pendingAccount=null; clearPairFiles(c); access=""; accessUntil=0L
+        val id=savedAccount(c)?.id
+        if(id!=null) AtomicFile(accountFile(c,id)).delete()
         AtomicFile(privateFile(c,"spotify_refresh.enc")).delete()
-        val cleared=prefs(c).edit().remove("account_id").remove("account_name").remove("playlist").remove("name").putBoolean("enabled",false).commit()
+        val editor=prefs(c).edit(); if(id!=null) preferenceKeys.forEach { editor.remove("account_${accountKey(id)}_$it") }; val cleared=editor.putStringSet("accounts",prefs(c).getStringSet("accounts",emptySet()).orEmpty().filterNot { it==id }.toSet()).remove("authorized_date").remove("renew_required").remove("account_id").remove("account_name").remove("playlist").remove("name").putBoolean("enabled",false).commit()
         if(!cleared || connected(c)) fail("Local disconnect could not be verified. Retry disconnect.")
         lastPlaylistDiscovery="Disconnected"; lastDeviceDiscovery="Disconnected"; lastMonitor="Disconnected"
     }
@@ -66,7 +120,7 @@ internal object SpotifyAudio {
     fun profile(c: Context): SpotifyAccount {
         val account=accountFrom(api(c,"/me") ?: fail("Spotify did not return an account profile."))
         val old=savedAccount(c)
-        if(old!=null && SpotifyRules.accountChanged(old.id,account.id)) clearSelection(c)
+        if(old!=null && SpotifyRules.accountChanged(old.id,account.id)) fail("Spotify account identity changed; renew the saved account.")
         rememberAccount(c,account); return account
     }
     fun requireSelected(c: Context,p: SpotifyPlaylist) { if(selected(c)?.id!=p.id) fail("Saved playlist no longer available for this account. Choose a playlist in Settings.") }
@@ -82,7 +136,7 @@ internal object SpotifyAudio {
     fun submit(work: () -> Unit, done: (String?) -> Unit = {}) {
         executor.execute {
             val error = try { work(); null } catch (e: Failure) { e.message ?: "Spotify request failed." }
-                catch (_: Exception) { "Spotify unavailable. Check network or reconnect in Settings." }
+                catch (_: Exception) { "Spotify unavailable. Check network or service and retry." }
             lastStatus = error ?: "Successful request"
             main.post { done(error) }
         }
@@ -97,7 +151,7 @@ internal object SpotifyAudio {
     fun deviceName(c: Context) = prefs(c).getString("device",DEFAULT_DEVICE).orEmpty().ifBlank { DEFAULT_DEVICE }
     fun setDeviceName(c: Context, value: String) { prefs(c).edit().putString("device",value).apply() }
     private fun privateFile(c: Context, name: String) = File(c.noBackupFilesDir,name)
-    fun connected(c: Context) = privateFile(c,"spotify_refresh.enc").exists()
+    fun connected(c: Context) = refreshFile(c).exists()
     private fun key(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(KEY_ALIAS,null) as? SecretKey)?.let { return it }
@@ -108,29 +162,34 @@ internal object SpotifyAudio {
     }
     private fun b64(b: ByteArray) = Base64.encodeToString(b, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     private fun random() = b64(ByteArray(48).also { SecureRandom().nextBytes(it) })
-    private fun saveRefresh(c: Context, token: String) {
+    private fun saveRefresh(c: Context, token: String, destination: File = refreshFile(c)) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE,key()) }
         val data = JSONObject().put("iv",b64(cipher.iv)).put("cipher",b64(cipher.doFinal(token.toByteArray(Charsets.UTF_8)))).toString()
-        val file = AtomicFile(privateFile(c,"spotify_refresh.enc")); val out = file.startWrite()
+        val file = AtomicFile(destination); val out = file.startWrite()
         try { out.write(data.toByteArray(Charsets.UTF_8)); file.finishWrite(out) }
         catch (e: Exception) { file.failWrite(out); throw e }
     }
     private fun refresh(c: Context): String {
         if (access.isNotBlank() && android.os.SystemClock.elapsedRealtime() < accessUntil) return access
         val token = try {
-            val data = JSONObject(AtomicFile(privateFile(c,"spotify_refresh.enc")).readFully().toString(Charsets.UTF_8))
+            val data = JSONObject(AtomicFile(refreshFile(c)).readFully().toString(Charsets.UTF_8))
             val flags = Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
             val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,Base64.decode(data.getString("iv"),flags))) }
             cipher.doFinal(Base64.decode(data.getString("cipher"),flags)).toString(Charsets.UTF_8)
         } catch (_: Exception) { fail("Connect or renew Spotify in Background Music settings.") }
-        val result = tokenRequest(mapOf("grant_type" to "refresh_token","refresh_token" to token,"client_id" to CLIENT_ID))
+        val result = try { tokenRequest(mapOf("grant_type" to "refresh_token","refresh_token" to token,"client_id" to CLIENT_ID)) } catch(e: RenewalRequired) { prefs(c).edit().putBoolean("renew_required",true).apply(); fail("Spotify authorization expired or revoked. Renew in Settings.") }
         acceptToken(c,result,token)
         return access
     }
+    private class RenewalRequired : Exception()
     private fun tokenRequest(fields: Map<String,String>): JSONObject {
         val form = FormBody.Builder().apply { fields.forEach { (k,v) -> add(k,v) } }.build()
         http.newCall(Request.Builder().url("https://accounts.spotify.com/api/token").post(form).build()).execute().use { r ->
-            if (r.code == 400 || r.code == 401) fail("Spotify authorization expired or declined. Reconnect in Settings.")
+            if (r.code == 400 || r.code == 401) {
+                val error=runCatching { JSONObject(r.body?.string().orEmpty()).optString("error") }.getOrDefault("")
+                if(error=="invalid_grant" && fields["grant_type"]=="refresh_token") throw RenewalRequired()
+                fail("Spotify authorization request declined. Check settings.")
+            }
             if (!r.isSuccessful) fail("Spotify authorization unavailable (HTTP ${r.code}).")
             return JSONObject(r.body?.string().orEmpty())
         }
@@ -176,9 +235,74 @@ internal object SpotifyAudio {
     fun confirmPair(c: Context, expected: SpotifyAccount) {
         val pending=pendingAccount ?: fail("No new account to confirm. Prepare a new connection.")
         if(pending.account!=expected || android.os.SystemClock.elapsedRealtime()-pending.created !in 0L..300_000L) { pendingAccount=null; fail("Account confirmation expired. Prepare a new connection.") }
-        if(SpotifyRules.accountChanged(savedAccount(c)?.id,pending.account.id)) clearSelection(c)
-        acceptToken(c,pending.result); rememberAccount(c,pending.account); pendingAccount=null
+        if(savedAccount(c)==null && connected(c)) profile(c)
+        archiveActive(c)
+        val token=pending.result.optString("refresh_token")
+        if(token.isBlank()) fail("Missing refresh token.")
+        saveRefresh(c,token,accountFile(c,pending.account.id))
+        if(savedAccount(c)?.id!=pending.account.id) activateAccount(c,pending.account)
+        rememberAccount(c,pending.account)
+        prefs(c).edit().putString("authorized_date",SpotifyRenewal.today()).remove("renew_required").commit()
+        access=pending.result.optString("access_token"); accessUntil=android.os.SystemClock.elapsedRealtime()+(pending.result.optLong("expires_in",3600)-60).coerceAtLeast(0)*1000
+        archiveActive(c); pendingAccount=null
         lastPlaylistDiscovery="Refresh required"; lastDeviceDiscovery="Refresh required"
+    }
+    private data class Phone(val session:String,val verifier:String,val until:Long)
+    private var phone:Phone?=null
+    fun checkRelay(c:Context):String {
+        val challenge=b64(MessageDigest.getInstance("SHA-256").digest(random().toByteArray(Charsets.US_ASCII)))
+        val response=relay(c,"session",JSONObject().put("challenge",challenge))
+        val session=response.getString("session")
+        relay(c,"cancel",JSONObject().put("session",session))
+        return "Relay reachable and authenticated. Test session cancelled."
+    }
+    fun renewalSummary(c:Context):String = accounts(c).joinToString("\n\n") { a ->
+        val p=prefs(c); val prefix=if(a.id==savedAccount(c)?.id) "" else "account_${accountKey(a.id)}_"
+        val date=p.getString(prefix+"authorized_date",null)
+        val required=p.getBoolean(prefix+"renew_required",false)
+        val estimate=date?.let { runCatching { SpotifyRenewal.estimatedExpiry(it) }.getOrNull() }
+        "${a.name}\nAuthorized: ${date ?: "Unknown"}\nEstimated renewal: ${estimate ?: "Unknown — renew to establish date"}\n${if(required) "Renewal required" else "No confirmed authorization failure"}"
+    }.ifBlank { "No saved Spotify accounts." }
+    fun relayProvisioned(c:Context):Boolean = runCatching { privateFile(c,"spotify_relay.key").readText().trim().matches(Regex("[A-Za-z0-9_-]{43}")) }.getOrDefault(false)
+    private fun relay(c:Context,path:String,body:JSONObject):JSONObject {
+        val secret=privateFile(c,"spotify_relay.key").takeIf { it.isFile }?.readText()?.trim().orEmpty()
+        if(!secret.matches(Regex("[A-Za-z0-9_-]{43}"))) fail("Phone authorization relay key is not provisioned.")
+        http.newCall(Request.Builder().url("https://screensaver.thedavisons.ca/v1/$path").header("Authorization","Bearer $secret").post(body.toString().toRequestBody(jsonType)).build()).execute().use { r ->
+            if(r.code==401) fail("Phone authorization relay credential rejected. Reprovision the TV relay key.")
+            if(r.code==410) return JSONObject().put("status","expired")
+            if(!r.isSuccessful) fail("Phone authorization relay unavailable (HTTP ${r.code}).")
+            return JSONObject(r.body?.string().orEmpty())
+        }
+    }
+    fun preparePhone(c:Context):String {
+        cancelPhone(c); pendingAccount=null
+        val verifier=random(); val challenge=b64(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)))
+        val result=relay(c,"session",JSONObject().put("challenge",challenge))
+        val url=result.getString("url"); val parsed=url.toHttpUrl()
+        if(!parsed.isHttps || parsed.host!="screensaver.thedavisons.ca" || !parsed.encodedPath.startsWith("/start/")) fail("Invalid phone authorization URL.")
+        phone=Phone(result.getString("session"),verifier,android.os.SystemClock.elapsedRealtime()+result.getLong("expires_in").coerceIn(1,300)*1000)
+        return url
+    }
+    fun cancelPhone(c:Context) { val p=phone; phone=null; if(p!=null) runCatching { relay(c,"cancel",JSONObject().put("session",p.session)) } }
+    fun pollPhone(c:Context):SpotifyAccount? {
+        val p=phone ?: fail("No pending phone authorization.")
+        if(android.os.SystemClock.elapsedRealtime()>=p.until) { cancelPhone(c); fail("Phone authorization expired. Start again.") }
+        val response=relay(c,"poll",JSONObject().put("session",p.session))
+        when(response.optString("status")) { "waiting" -> return null; "complete" -> phone=null; else -> { phone=null; fail("Phone authorization declined or expired.") } }
+        val result=tokenRequest(mapOf("grant_type" to "authorization_code","code" to response.getString("code"),"redirect_uri" to PHONE_REDIRECT,"client_id" to CLIENT_ID,"code_verifier" to p.verifier))
+        val token=result.optString("access_token"); if(token.isBlank() || result.optString("refresh_token").isBlank()) fail("Incomplete authorization.")
+        val a=http.newCall(Request.Builder().url("https://api.spotify.com/v1/me").header("Authorization","Bearer $token").build()).execute().use { r ->
+            if(!r.isSuccessful) fail("Cannot verify new account. Existing account unchanged.")
+            accountFrom(JSONObject(r.body?.string().orEmpty()))
+        }
+        pendingAccount=Pending(result,a,android.os.SystemClock.elapsedRealtime()); return a
+    }
+    /** Renew only the selected account; never activate a different phone identity silently. */
+    fun confirmRenewal(c:Context, expectedId:String, account:SpotifyAccount) {
+        if(savedAccount(c)?.id!=expectedId || account.id!=expectedId) {
+            cancelPair(c); fail("Phone signed into a different Spotify account. Existing account preserved; renew using the correct account.")
+        }
+        confirmPair(c,account); syncReminderDate(c)
     }
     private fun api(c: Context, path: String, method: String = "GET", payload: String = ""): JSONObject? {
         if(android.os.SystemClock.elapsedRealtime()<retryAfter) fail("Spotify rate limiting: wait before retrying.")

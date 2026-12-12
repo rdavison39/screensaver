@@ -51,3 +51,5 @@
 - Keep generated .kotlin/ files out of version control.
 - Current workflow uses ZIP source packages and PowerShell
   without Codex.
+
+- Routine diagnostic and source exports must automatically copy text or actual files (Windows FileDropList) to the clipboard, verify success and show green confirmation. No routine YES prompts. Keep confirmation for destructive/high-risk actions.

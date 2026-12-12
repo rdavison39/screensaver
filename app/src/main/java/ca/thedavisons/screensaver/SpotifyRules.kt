@@ -11,7 +11,7 @@ internal object SpotifyRules {
     fun targetError(devices: List<SpotifyDevice>, name: String): String {
         val matches=devices.filter { it.name == name }
         return when {
-            matches.isEmpty() -> "TV '$name' not found for this Spotify account. Refresh devices in Settings."
+            matches.isEmpty() -> "TV '$name' not found for this Spotify account. Open Spotify on the TV and sign in to the selected account, then refresh devices. Your playlist is retained."
             matches.none(::eligible) -> "Spotify found '$name' but does not expose a controllable device."
             matches.count(::eligible)>1 -> "Multiple controllable devices named '$name'. Select a uniquely named TV in Settings."
             else -> "TV available"

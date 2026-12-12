@@ -24,6 +24,9 @@ internal class SpotifyMusicSettings(private val activity: MainActivity, private 
     private val count: TextView
     private val search: EditText
     private val enabled: CheckBox
+    private val shuffled: CheckBox
+    private val phoneHandler=android.os.Handler(android.os.Looper.getMainLooper())
+    private var phoneGeneration=0
     private val rows = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private val deviceRows = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     init {
@@ -34,16 +37,39 @@ internal class SpotifyMusicSettings(private val activity: MainActivity, private 
         shell.heading(page,"♫  Background music")
         enabled=CheckBox(activity).apply { text="Play music automatically when ScreenSaver starts"; isChecked=SpotifyAudio.enabled(c); setOnCheckedChangeListener { _, value -> SpotifyAudio.setEnabled(c,value) } }
         page.addView(enabled)
-        page.addView(CheckBox(activity).apply { text="Shuffle songs"; isChecked=SpotifyAudio.shuffle(c); setOnCheckedChangeListener { _,value -> SpotifyAudio.setShuffle(c,value) } })
+        shuffled=CheckBox(activity).apply { text="Shuffle songs"; isChecked=SpotifyAudio.shuffle(c); setOnCheckedChangeListener { _,value -> SpotifyAudio.setShuffle(c,value) } }; page.addView(shuffled)
         shell.note(page,"Music uses the native Spotify app. Photos continue if music is unavailable. Down opens music controls during playback.")
+        shell.heading(page,"Music startup volume")
+        addVolumeSettings()
         shell.heading(page,"Spotify account")
+        button("Switch saved account") { val accounts=SpotifyAudio.accounts(c); if(accounts.isEmpty()) { status.text="No saved accounts." } else AlertDialog.Builder(activity).setTitle("Switch Spotify account").setItems(accounts.map { it.name }.toTypedArray()) { _,i ->
+            run("Switching account…",{ SpotifyAudio.switchAccount(c,accounts[i].id); playlists=emptyList(); devices=emptyList() }) { loaded=false; render(); refresh() }
+        }.show() }
+        button("Add or renew account with phone") { phonePair() }
+        button("Phone authorization relay status") {
+            if(!SpotifyAudio.relayProvisioned(c)) showInfo("Phone authorization relay", "Relay key missing. Run the secure TV provisioning script.")
+            else {
+                val dialog=AlertDialog.Builder(activity).setTitle("Phone authorization relay").setMessage("Checking secure connection…").setPositiveButton("Close",null).show()
+                run("Checking relay…",{ SpotifyAudio.checkRelay(c) }) { if(dialog.isShowing) dialog.setMessage("Relay reachable and authenticated. Checked ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date())}.") }
+                // Display errors on the visible dialog as well as the status row.
+                activeStatusDialog=dialog
+                dialog.setOnDismissListener { if(activeStatusDialog===dialog) activeStatusDialog=null }
+            }
+        }
+        button("Authorization renewal status") { showInfo("Authorization renewal status", SpotifyAudio.renewalSummary(c)) }
+        button("Configure email renewal reminders") { configureReminders() }
+        button("Send test renewal reminder") {
+            val a=SpotifyAudio.savedAccount(c); val mail=InteractiveSettings.mail(c)
+            if(a==null || mail==null) showInfo("Test renewal reminder","Configure Spotify and photo email first.")
+            else run("Sending test reminder…",{ kotlinx.coroutines.runBlocking { PhotoMailer(mail).testReminder(a.id) } }) { showInfo("Test renewal reminder","Test request completed; check recipient inboxes.") }
+        }
         shell.note(page,"To change accounts, sign into the desired account in the laptop browser. Prepare, run the pairing utility, finish, then confirm the account name shown here. The existing connection is not replaced until you confirm. Spotify may require reauthorization after six months.")
         button("1 · Prepare connection / change account") { run("Preparing connection…",{ SpotifyAudio.prepare(c) }) { pending=null; status.text="Ready for laptop pairing utility. Check the browser account." } }
         button("2 · Finish and verify Spotify account") { run("Checking account identity…",{ pending=SpotifyAudio.finishPair(c) }) { status.text="New account verified: ${pending?.name}. Select Confirm to use it, or Cancel to keep your current account." } }
         button("3 · Confirm verified account") {
             val next=pending
             if(next==null) status.text="No verified new account. Complete steps 1 and 2 first."
-            else run("Saving ${next.name}…",{ SpotifyAudio.confirmPair(c,next) }) {
+            else run("Saving ${next.name}…",{ SpotifyAudio.confirmPair(c,next); SpotifyAudio.syncReminderDate(c) }) {
                 pending=null; playlists=emptyList(); devices=emptyList(); loaded=false; render(); refresh()
             }
         }
@@ -56,6 +82,7 @@ internal class SpotifyMusicSettings(private val activity: MainActivity, private 
         shell.heading(page,"Connection and TV")
         deviceStatus=shell.note(page,"")
         shell.note(page,"Select your Sony TV from the discovered devices. Devices with duplicate names or without remote control cannot be selected. The device name is remembered; Spotify device IDs may change.")
+        button("Open native Spotify to switch TV account") { openNativeSpotify() }
         button("Refresh available devices") { run("Discovering Spotify devices…",{ SpotifyAudio.profile(c); devices=SpotifyAudio.devices(c) }) { render(); status.text="Device discovery complete." } }
         page.addView(deviceRows)
         shell.heading(page,"Choose a Spotify playlist")
@@ -72,6 +99,86 @@ internal class SpotifyMusicSettings(private val activity: MainActivity, private 
         })
         render()
     }
+    private fun addVolumeSettings() {
+        var policy=StartupVolumeSettings.read(c)
+        val summary=shell.note(page,"")
+        fun describe() { summary.text="${policy.mode.label} · Relative ${policy.relative}% · Fixed ${policy.fixed}% · Startup limit ${policy.maximum}%" }
+        fun save(next:StartupVolumePolicy) { policy=next; StartupVolumeSettings.save(c,next); describe() }
+        button("Startup volume mode") {
+            val modes=StartupVolumeMode.values()
+            AlertDialog.Builder(activity).setTitle("Startup volume mode").setSingleChoiceItems(modes.map { it.label }.toTypedArray(),policy.mode.ordinal) { dialog,i -> save(policy.copy(mode=modes[i])); dialog.dismiss() }.setNegativeButton("Cancel",null).show()
+        }
+        fun choose(label:String, values:List<Int>, current:Int, apply:(Int)->Unit) {
+            AlertDialog.Builder(activity).setTitle(label).setSingleChoiceItems(values.map { "$it%" }.toTypedArray(),values.indexOf(current)) { dialog,i -> apply(values[i]); dialog.dismiss() }.setNegativeButton("Cancel",null).show()
+        }
+        button("Relative volume") { choose("Percentage of TV volume",(10..100 step 5).toList(),policy.relative) { save(policy.copy(relative=it)) } }
+        button("Fixed startup volume") { choose("Fixed startup volume",(0..100 step 5).toList(),policy.fixed) { save(policy.copy(fixed=it)) } }
+        button("Maximum startup volume") { choose("Maximum startup volume",(5..100 step 5).toList(),policy.maximum) { save(policy.copy(maximum=it)) } }
+        val fadeBox=CheckBox(activity).apply { text="Fade in over 5 seconds"; isChecked=policy.fade; setOnCheckedChangeListener { _,v -> save(policy.copy(fade=v)) } }; page.addView(fadeBox)
+        val muteBox=CheckBox(activity).apply { text="Respect TV mute at startup"; isChecked=policy.respectMute; setOnCheckedChangeListener { _,v -> save(policy.copy(respectMute=v)) } }; page.addView(muteBox)
+        button("Reset recommended volume settings") { save(StartupVolumePolicy()); fadeBox.isChecked=policy.fade; muteBox.isChecked=policy.respectMute }
+        shell.note(page,"The limit applies only at startup. Your remote takes priority during fade-in. TV volume is restored after music stops when safe. Settings apply to the next music session.")
+        describe()
+    }
+    private var activeStatusDialog:AlertDialog?=null
+    private fun showInfo(title:String,message:String) {
+        AlertDialog.Builder(activity).setTitle(title).setMessage(message).setPositiveButton("OK",null).show()
+    }
+    private fun openNativeSpotify() {
+        val name=SpotifyAudio.savedAccount(c)?.name ?: "the selected account"
+        AlertDialog.Builder(activity).setTitle("Switch TV Spotify account").setMessage("Sign into $name in the native Spotify TV app. Then return to ScreenSaver, refresh available devices and start the slideshow. Your saved playlist is preserved.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Open Spotify") { _,_ ->
+                try { activity.startActivity(android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LEANBACK_LAUNCHER).setPackage("com.spotify.tv.android")) }
+                catch (_:Exception) { showInfo("Open Spotify","Open the native Spotify app from the TV Home screen, switch accounts, then return here.") }
+            }.show()
+    }
+    fun beginPhoneFromOverlay() {
+        if(busy) { phoneHandler.postDelayed({ if(!activity.isDestroyed) beginPhoneFromOverlay() },300); return }
+        phonePair()
+    }
+    private fun phonePair() {
+        val generation=++phoneGeneration; var url=""
+        run("Preparing secure phone authorization…",{ url=SpotifyAudio.preparePhone(c) }) {
+            if(activity.isDestroyed || generation!=phoneGeneration) return@run
+            val matrix=com.google.zxing.qrcode.QRCodeWriter().encode(url,com.google.zxing.BarcodeFormat.QR_CODE,480,480)
+            val image=android.graphics.Bitmap.createBitmap(480,480,android.graphics.Bitmap.Config.ARGB_8888)
+            for(y in 0 until 480) for(x in 0 until 480) image.setPixel(x,y,if(matrix[x,y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+            val view=android.widget.ImageView(activity).apply { setImageBitmap(image); contentDescription="Scan with phone camera to authorize Spotify"; adjustViewBounds=true; maxHeight=480 }
+            val dialog=AlertDialog.Builder(activity).setTitle("Scan with your phone · Spotify").setView(view).setNegativeButton("Cancel",null).create()
+            var complete=false
+            dialog.setOnDismissListener { if(!complete) { phoneGeneration++; SpotifyAudio.submit({ SpotifyAudio.cancelPhone(c) }) } }
+            dialog.show()
+            fun poll() {
+                if(activity.isDestroyed || !dialog.isShowing || generation!=phoneGeneration) return
+                var found:SpotifyAccount?=null
+                SpotifyAudio.submit({ found=SpotifyAudio.pollPhone(c) }) { error ->
+                    if(activity.isDestroyed || !dialog.isShowing || generation!=phoneGeneration) return@submit
+                    if(error!=null) { status.text=error; dialog.dismiss() }
+                    else if(found==null) phoneHandler.postDelayed({ poll() },2000)
+                    else { complete=true; dialog.dismiss(); val a=found!!; pending=a
+                        AlertDialog.Builder(activity).setTitle("Verified Spotify account").setMessage("Use ${a.name}? Other saved accounts are retained.").setNegativeButton("Cancel") { _,_ -> SpotifyAudio.submit({SpotifyAudio.cancelPair(c)}) }.setPositiveButton("Confirm") { _,_ ->
+                            run("Saving account…",{ SpotifyAudio.confirmPair(c,a); SpotifyAudio.syncReminderDate(c) }) { pending=null; playlists=emptyList(); devices=emptyList(); loaded=false; render(); refresh() }
+                        }.show()
+                    }
+                }
+            }
+            poll()
+        }
+    }
+    private fun configureReminders() {
+        val account=SpotifyAudio.savedAccount(c); val date=SpotifyAudio.authorizationDate(c); val mail=InteractiveSettings.mail(c)
+        if(account==null || date==null || mail==null) {
+            showInfo("Configure renewal reminders", when { account==null -> "Add a Spotify account first."; date==null -> "The original authorization date is unknown. Add or renew this account with your phone to establish the date, then configure reminders."; else -> "Configure photo email in Remote & email first." }); return
+        }
+        var people=emptyList<MailRecipient>(); var existing=emptySet<String>()
+        run("Loading reminder recipients…",{ kotlinx.coroutines.runBlocking { val m=PhotoMailer(mail); people=m.recipients(); existing=m.reminderRecipients(account.id) } }) {
+            val checked=BooleanArray(people.size) { people[it].id in existing }
+            AlertDialog.Builder(activity).setTitle("Renewal reminders for ${account.name} · 30 days / 7 days / due").setMultiChoiceItems(people.map { it.name }.toTypedArray(),checked) { _,i,v -> checked[i]=v }
+                .setNegativeButton("Cancel",null).setPositiveButton("Save") { _,_ -> val ids=people.filterIndexed { i,_ -> checked[i] }.map { it.id }
+                    run("Saving reminders…",{ kotlinx.coroutines.runBlocking { PhotoMailer(mail).saveReminder(account,date,ids) } }) { showInfo("Renewal reminders",if(ids.isEmpty()) "Reminders disabled." else "Renewal reminders saved. Warnings at 30 days, 7 days and estimated expiry.") }
+                }.show()
+        }
+    }
     fun onSelected() { if(!loaded && !busy && pending==null && SpotifyAudio.connected(c)) refresh() }
     private fun refresh() {
         if(!SpotifyAudio.connected(c)) { status.text="Not connected. Prepare a Spotify connection first."; return }
@@ -83,7 +190,7 @@ internal class SpotifyMusicSettings(private val activity: MainActivity, private 
             devices=SpotifyAudio.devices(c)
         }) { loaded=true; render(); status.text="Verified account: ${SpotifyAudio.savedAccount(c)?.name}. ${SpotifyAudio.lastPlaylistDiscovery}." }
     }
-    private fun button(label: String, click: ()->Unit) { page.addView(Button(activity).apply { text=label; setOnClickListener { if(!busy) click() } }) }
+    private fun button(label: String, click: ()->Unit) { page.addView(Button(activity).apply { text=label; setOnClickListener { if(!busy) click() else showInfo("Spotify is busy","A request is in progress. Please try again after it completes.") } }) }
     private fun run(message: String, work: ()->Unit, success: ()->Unit) {
         if (busy) return
         // Do not disable focused buttons: Android TV may move focus to category 1.
@@ -91,13 +198,14 @@ internal class SpotifyMusicSettings(private val activity: MainActivity, private 
         SpotifyAudio.submit(work) { error ->
             if (activity.isDestroyed) return@submit
             busy=false
-            if(error != null) { render(); status.text=error } else success()
+            if(error != null) { render(); status.text=error; val dialog=activeStatusDialog; if(dialog?.isShowing==true) dialog.setMessage(error) else showInfo("Spotify request failed",error) } else success()
         }
     }
     private fun render() {
         account.text=if(!SpotifyAudio.connected(c)) "Not connected" else SpotifyAudio.savedAccount(c)?.name ?: "Not verified — refresh"
         selection.text=SpotifyAudio.selected(c)?.name ?: "None selected"
         enabled.isChecked=SpotifyAudio.enabled(c)
+        shuffled.isChecked=SpotifyAudio.shuffle(c)
         deviceStatus.text="Selected device: ${SpotifyAudio.deviceName(c)}\n${if(devices.isEmpty()) "Refresh to discover devices." else SpotifyRules.targetError(devices,SpotifyAudio.deviceName(c))}"
         shell.preservePage { renderDevices(); renderRows() }
     }
