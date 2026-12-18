@@ -1,6 +1,5 @@
 package ca.thedavisons.screensaver
 
-import androidx.appcompat.app.AlertDialog
 import android.content.Context
 import android.view.View
 import android.widget.Button
@@ -55,7 +54,7 @@ internal object RotationControls {
         }
         mode=button(panel) {
             val modes=arrayOf("Fixed order","Standard shuffle","Smart Rotation")
-            AlertDialog.Builder(context).setTitle("Rotation mode").setSingleChoiceItems(modes,modes.indexOf(label())) { d,i ->
+            InlineSettingsPanel.Builder(context).setTitle("Rotation mode").setSingleChoiceItems(modes,modes.indexOf(label())) { d,i ->
                 val previous=ImmichSettingsStore.loadSlideshowSettings(context)
                 ImmichSettingsStore.saveSlideshowSettings(context,previous.copy(shuffle=i!=0))
                 p.edit().putBoolean("smart_rotation",i==2).apply()
@@ -91,7 +90,7 @@ internal object RotationControls {
                 value=(value+step).coerceIn(range)
                 counter.text=value.toString()
             }.text=if(step>0) "+$step" else step.toString()
-            AlertDialog.Builder(context).setTitle(title).setView(content)
+            InlineSettingsPanel.Builder(context).setTitle(title).setView(content)
                 .setPositiveButton("Save") { _,_ -> saveValue(value) }.setNegativeButton("Cancel",null).show()
         }
         cooldown=button(advanced) { val s=read(context); numbers("Event cooldown",0..40,s.cooldown) { save(s.copy(cooldown=it)) } }

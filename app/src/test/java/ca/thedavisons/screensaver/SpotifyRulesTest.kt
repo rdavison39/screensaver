@@ -57,4 +57,9 @@ class SpotifyRulesTest {
         assertFalse(SpotifyRules.canRecover(paused.copy(contextUri="other"),"tv",playlist.uri,true,2,false))
         assertFalse(SpotifyRules.canRecover(null,"tv",playlist.uri,true,2,false))
     }
+    @Test fun unavailableDeviceGuidancePreservesPlaylist() {
+        val message=SpotifyRules.targetError(emptyList(),"Sony")
+        assertTrue(message.contains("sign in to the selected account"))
+        assertTrue(message.contains("playlist is retained"))
+    }
 }

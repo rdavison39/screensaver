@@ -1,6 +1,6 @@
 # Current ScreenSaver architecture
 
-**Reading guide:** Current software baseline is BUILD_006B (2.3.1 / 20). The baseline and earlier sections below are historical snapshots, not a complete description of current behavior. Later build sections and their requirements supersede conflicting earlier descriptions (including fallback photos, volatile inventory, rotation history and diagnostics). See [handover](../../FOR-NEXT-SPRINT.md).
+**Reading guide:** The current installed application is R6-R10, `2.10.1-r6-r10` / 51. The consolidated section at the end describes its release architecture. Earlier sections are historical milestones and may describe superseded behavior. See the [release record](../testing/R6_R10_51_RELEASE.md).
 
 ## Sprint 3 Build 002
 
@@ -130,3 +130,54 @@ SmartStore is a separate SQLite sidecar, keyed by the existing source and creden
 ## Sprint 6 BUILD_003 candidate
 
 Smart Rotation is the only integrated Sprint 6 feature. Quality analysis was not validated and is not integrated; no quality index or permanent Pi service. Candidate scans further only when a zero-penalty choice has not been found, skipping parents unable to improve the best rank. History write errors are surfaced in playback diagnostics; physical resource/persistence validation remains required.
+
+## Sprint 010 BUILD_001_R3 video lifecycle
+
+Version 2.10.0-dev1-r3 (38) preserves the independent, permission-scoped video inventory and muted progressive playback route. Matching duration reads the same saved interval as photo playback. The existing custom-seconds preference remains available in Custom mode. Video history stores the original rendered segment and cap.
+
+The dream starts an automatic preparation after the due photograph becomes visible. An opaque photo backdrop conceals the attached video output while both photo views continue their normal cadence. The video output has a fitted layout during initial attachment, then adopts the aspect reported by the decoder. A matching rendered-frame event, current surface and measured dimensions permit a handoff at an eligible photo boundary. Forced tests and history can hand off between boundaries when no transition or overlay is active.
+
+The output uses an animated TextureView when supported or a stationary SurfaceView. A fallback releases the previous player before creating a replacement and retains the original 20-second deadline. Media3 buffers up to five seconds with a 12 MiB load-control target. The dream checks Android low-memory status before opening a player. Audio tracks and audio-focus handling remain disabled. Preparation, playback and visible-clock state are owned by the dream's main looper. Teardown invalidates pending player events and releases the output.
+
+Video diagnostics keep a bounded stage history with elapsed time, allowlisted format and surface details, and fixed reasons. Inventory refresh retains session failure suppression. Physical rendering, combined motion and the elapsed cap on Bravia remain acceptance checks. See [DEF-004](../investigations/SPRINT_010_BUILD_001_R3_DEF_004.md).
+
+## Sprint 010 BUILD_001_R4 video presentation
+
+The existing Media3 player owns rotation as reported by the decoded video size. The framed view fits that geometry and its sample aspect without a second transform. Pan and zoom transform the complete framed TextureView. An attached hardware-accelerated dream host allows texture animation; stationary rendering and bounded texture fallback use SurfaceView. Diagnostics record the decision and the input and output geometry separately.
+
+The scoped inventory retains the original duration from Immich when present. The existing video settings add a minimum original duration and Normal, Intelligent slow motion or Skip short videos. A valid active player duration confirms stream timing; duration rejections are separate from decoder failures. The default uses the photo interval, a two-second minimum and intelligent slow motion with a 0.5? floor.
+
+The player chooses a random segment only when the delivered stream has adequate media time. History retains its saved start, cap and effective speed. Preparation and explicit pauses contribute zero to the playback clock. Observed progress validates elapsed wall time at any allowed speed, which drives the cap and motion. One decoder, low-memory admission, photo cadence during automatic preparation, bounded retries and muted playback retain their existing ownership.
+
+## Sprint 010 BUILD_001_R5 video preparation
+
+The dream retains scoped Immich discovery and reserves upcoming videos independently of the photo timer. Intelligent segment rotation uses a bounded local span history keyed by a credential/scope/asset hash. A segment updates that history at visible handoff. A previously saved start, wall cap and speed govern history replay.
+
+The optional preparation service uses one authenticated range-backed job at a time. It probes supported source containers and returns a verified direct-original decision or a normalized temporary H.264 clip. Android downloads the entire generated segment before opening the player. A selected-segment JPEG is blurred with the existing photo kernel and staged behind the fitted frame. One decoder owns the output. Automatic video preparation can proceed while photographs advance; a measured first frame still gates presentation.
+
+Continuous test and deterministic acceptance suite are transient modes. Both use the production decoder and preparation path and track host-reported outcomes separately from actual owner visual marks. The Docker service owns fixture and temporary storage independently from Immich.
+
+## Sprint 010 BUILD_001_R6 system health and presentation
+
+Video settings own an inline preset or custom cadence, paired configuration staging, authenticated Test Connection and persistent access to both tests. The prep client verifies HTTPS by platform defaults or requires an observable VPN owner, bound network socket and verified routing for HTTP. The authorized legacy pair stays readable. Automatic selection and playback continue independently of preparation reachability.
+
+The native display handoff retains a composed picture or the outgoing clip frame before decoder release. Photo-to-video and video-to-video admission use first-frame readiness. Video-to-photo retains the outgoing display until the target photo is decoded and committed. One extra service preparation can run while the current video displays; media downloads and leases remain bounded.
+
+System Overview measures TV and preparation links independently. Prep-to-Immich observations and the optional least-privilege host snapshot come through the same authenticated service. Health retains last success separately from a newer failed check. Offline guide cards use the existing Settings hierarchy and approved generic flows.
+
+
+## Sprint 010 R6-R2 health evidence
+
+The seven-node native system map presents TV, configured VPN, Pi, Immich, preparation, Spotify and NAS as independently measured components. The interactive detail pane preserves selection and exposes check evidence and supporting services. The existing R6-R1 configured-VPN transport and media paths stay intact. Spotify control writes and playback reads have separate account-scoped evidence. The collector resolves the effective mount ID and filesystem in its current namespace. The authenticated status admits selected inventory fields and explicit Not monitored results for unavailable optional probes.
+
+## R6-R10 (51) consolidated release architecture
+
+`MainActivity` owns TV settings; `MyDreamService` owns photo cadence, video reservations, presentation and lifecycle. Immich supplies scoped photo/video metadata and media. Photo inventory and rotation, Smart Rotation, offline cache and display history are persisted independently. The VideoPrep Python/Docker project in `VideoPrep/` is a separate Raspberry Pi service; it authenticates requests, reads originals from the configured Immich origin in bounded ranges and returns either a verified direct source or a temporary normalized muted H.264 clip. The Android client verifies the configured VPN/HTTPS route, downloads a normalized clip before decoder handoff and releases its server lease. TV and Pi configuration/secrets are outside Git; this source reconciliation does not deploy the Pi service.
+
+Automatic video cadence shares the photo slideshow without blocking photo progress. `VideoRotation` reserves unseen eligible assets first. `VideoSpanStore.present` commits cycle/seen/history only after a measured visible presentation. Continuous/forced tests and history replay have no automatic reservation. R6-R7 strict rotation retains unavailable fresh assets until safely excluded or deferred; it does not reset history to escape a tail.
+
+R6-R10 corrects the cycle-tail stall: measured short/incompatible assets enter a persistent **six-hour quarantine**; repeated server-reported asset faults such as `input_budget`, `segment_validation_failed` and job `timeout` enter a **30-minute deferral after three failures**. A new cycle may use seen playable assets only when all remaining fresh assets are deferred and a recent preparation capability proof exists. A background probe of a seen asset can refresh stale proof without presenting it. Transport, service, HTTP 5xx/408, clip-download and network failures receive a global hold without incrementing an asset failure counter or changing rotation history. Expired marks permit retry; failures can renew bounded marks.
+
+The single startup-volume setting is an actual TV/AVR index maximum (default 35), not a percentage. At dream start the target is `min(current, configured maximum)`; mute and lower volume are preserved. With HDMI ARC/CEC system audio, the controller verifies the exact first one-step CEC response, then lowers in guarded spaced steps and checks the settled result before automatic music/video starts. Ambiguous manual/external changes abort further lowering. Restoration is guarded and remains a separate physical acceptance item. Spotify music uses the native TV app, saved account/playlist state and separate playback controls; photos can continue when music is unavailable. The video track remains muted.
+
+See [release evidence and limitations](../testing/R6_R10_51_RELEASE.md), [approved R6-R10 recovery requirements](../requirements/SPRINT_010_BUILD_001_R6_R10.md) and [VideoPrep contract](../../VideoPrep/README.md).

@@ -16,7 +16,6 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
-import android.widget.Toast
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -48,11 +47,973 @@ class MyDreamService : DreamService() {
     private lateinit var secondaryImageView: SlideImageView
     private lateinit var fallbackBanner: TextView
     private lateinit var frameBackground: FixedPhotoBackground
+    private lateinit var videoBackground: FixedPhotoBackground
+    private lateinit var photoDeck: FrameLayout
+    private lateinit var videoDeck: FrameLayout
+    private lateinit var displayHandoff: DisplayHandoff
     private var pendingMotion: PhotoMotion? = null
-    private data class RememberedDisplay(val image: Bitmap, val background: Bitmap?, val assets: List<String>, val split: Float?)
+    private data class RememberedDisplay(val image: Bitmap?, val background: Bitmap?, val assets: List<String>, val split: Float?, val video: VideoSegment? = null)
+    private var videoPlayback: VideoPlayback? = null
+    private val videoCadence = VideoCadence()
+    private val videoRandom = Random(System.nanoTime())
+    private var videoScope: ca.thedavisons.screensaver.immich.VideoScope? = null
+    private var videoInventory = emptyMap<String, Long?>()
+    private var videoMp4 = emptySet<String>()
+    private val videoSpanStore by lazy { VideoSpanStore(this) }
+    private val videoRecovery by lazy { VideoRotationRecovery(videoFailures, videoSpanStore) }
+    private var videoPlan: PlannedVideo? = null
+    private var aheadVideo: PlannedVideo? = null
+    private var aheadJob: Job? = null
+    private var videoPrepareJob: Job? = null
+    private var videoTestMode: VideoTestMode? = null
+    private var testCases = emptyList<VideoSuiteCase>()
+    private var testCase: VideoSuiteCase? = null
+    private var testIndex = 0
+    private var testDiscoveryDeadline = 0L
+    private var testLastVideo: VideoSegment? = null
+    private var testListJob: Job? = null
+    private val testResults = linkedMapOf<String, VideoTestProgress>()
+    private val videoTestAdvance = Runnable { runNextVideoTest() }
+    private val neutralVideoPoster by lazy {
+        Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(0xff20242a.toInt()) }
+    }
+    private val videoDurationRejected = mutableSetOf<String>()
+    private var videoMinimumMillis = 0L
+    private val videoFailures = VideoFailures()
+    private var rotationInventoryAt: Long? = null
+    private var rotationInventoryComplete = false
+    private val videoOpportunity=VideoOpportunity()
+    private var rotationFailures = 0
+    private var rotationFallbacks = 0
+    private var rotationComplete = 0
+    private var rotationPartial = 0
+    private var rotationUnknownRanges = 0
+    private val rotationAttempted = mutableSetOf<String>()
+    private val rotationPrepared = mutableSetOf<String>()
+    private val preparationReasons = linkedMapOf<String,Int>()
+    private var capabilityProofAt: Long? = null
+    private var capabilityProbeAt = 0L
+    private var capabilityProbeJob: Job? = null
+    private val capabilityProbeTried = mutableSetOf<String>()
+    private var capabilityCheckAt = 0L
+    private var videoJob: Job? = null
+    private var videoRefreshAt = 0L
+    private var videoFreshFrame = false
+    private var forcedVideoScope: ca.thedavisons.screensaver.immich.VideoScope? = null
+    private var forcedVideoDeadline = 0L
+    private var forcedVideoStartedAt = 0L
+    private var videoProgressView: TextView? = null
+    private val forcedVideoTick = Runnable { tryForcedVideo() }
+    private var videoReplaying = false
+    private var videoInfoOpen = false
+    private var videoInfoFocus = 0
+    private var videoInfoBody = ""
+    private var videoInfoJob: Job? = null
+
+    private fun updateVideoInventory(config: DiscoveryConfig, settings: VideoSettings) {
+        val scope = videoScopeFor(config, settings)
+        VideoDiagnostics.scope = when(settings.source) { "all" -> "All eligible videos"; "people" -> "Videos containing people"; "album" -> "Separate video album"; else -> "Match photograph source (${config.source.name})" }
+        if (scope != videoScope) {
+            if (forcedVideoScope != null && forcedVideoScope != scope) cancelForcedVideo("source_changed")
+            stopVideo("source_changed")
+            videoJob?.cancel()
+            videoJob = null
+            videoInventory = emptyMap()
+            videoMp4 = emptySet()
+            videoDurationRejected.clear()
+            videoFailures.reset()
+            rotationInventoryAt = null
+            rotationInventoryComplete = false
+            rotationFailures = 0
+            rotationFallbacks = 0
+            rotationComplete = 0
+            rotationPartial = 0
+            rotationUnknownRanges = 0
+            rotationAttempted.clear()
+            rotationPrepared.clear()
+            preparationReasons.clear()
+            capabilityProbeJob?.cancel()
+            capabilityProbeJob = null
+            capabilityProofAt = null
+            capabilityProbeAt = 0L
+            capabilityProbeTried.clear()
+            videoScope = scope
+            scope?.let { videoSpanStore.activate(it); videoSpanStore.recoverInterruptedOpportunity() }
+            videoCadence.reset()
+            videoRefreshAt = 0L
+            VideoDiagnostics.available = null
+            publishRotation()
+        }
+        if (scope == null) {
+            VideoDiagnostics.status = if (!settings.enabled) "Disabled" else "Selected video source unavailable"
+            return
+        }
+        if (SystemClock.elapsedRealtime() >= capabilityCheckAt) {
+            capabilityCheckAt = SystemClock.elapsedRealtime() + 5*60_000L
+            VideoPrepConfig.read(this)?.let { prep -> serviceScope?.launch {
+                val version=runCatching { VideoPrepClient(this@MyDreamService,prep).status().optString("version") }.getOrNull()
+                if (videoScope == scope && version != null) {
+                    videoSpanStore.recheckCompatibility(version)
+                    publishRotation()
+                }
+            } }
+        }
+        val threshold = settings.shortClips.threshold(settings.effectiveDuration(intervalSecondsForSlide()))
+        if (videoMinimumMillis != threshold) {
+            videoMinimumMillis = threshold
+            videoDurationRejected.clear()
+            if (VideoDiagnostics.available != null) VideoDiagnostics.available = videoInventory.values.videoDurationCounts(threshold)
+            publishRotation()
+        }
+        if (videoJob?.isActive == true || SystemClock.elapsedRealtime() < videoRefreshAt) return
+        videoRefreshAt = SystemClock.elapsedRealtime() + 60_000L
+        val started = SystemClock.elapsedRealtime()
+        if (videoPlayback?.active != true) VideoDiagnostics.status = "Discovering videos"
+        VideoDiagnostics.event("discovery_started", 0L)
+        videoJob = serviceScope?.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { kotlinx.coroutines.withTimeout(60_000L) { ca.thedavisons.screensaver.immich.VideoDiscovery().load(scope) } }
+                if (videoScope == scope) {
+                    val sources = result.durations
+                    if (videoInventory != sources) {
+                        clearPrefetchVideo()
+                        videoDurationRejected.removeAll { it !in sources || sources[it] != videoInventory[it] }
+                        videoInventory = sources
+                    }
+                    videoMp4 = result.mp4
+                    val counts = sources.values.videoDurationCounts(videoMinimumMillis)
+                    VideoDiagnostics.available = counts
+                    rotationInventoryAt = System.currentTimeMillis()
+                    rotationInventoryComplete = true
+                    publishRotation()
+                    VideoDiagnostics.event("discovery_finished", SystemClock.elapsedRealtime() - started,
+                        "scoped=${sources.size} duration_qualified=${counts.verified} duration_pending=${counts.pending} duration_excluded=${counts.excluded}")
+                    if (videoPlayback?.active != true) VideoDiagnostics.status = when {
+                        sources.isEmpty() -> "No eligible videos in source"
+                        counts.candidates == 0 -> "No videos meet the duration settings"
+                        else -> "Ready"
+                    }
+                    videoRefreshAt = SystemClock.elapsedRealtime() + config.refreshMinutes.coerceIn(5,120)*60_000L
+                }
+            } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                if (videoScope == scope) {
+                    rotationInventoryComplete = false
+                    publishRotation()
+                    VideoDiagnostics.event("discovery_failed", SystemClock.elapsedRealtime() - started, "timeout")
+                    if (videoPlayback?.active != true) VideoDiagnostics.status = "Video discovery timed out"
+                }
+            } catch(e: CancellationException) { throw e } catch(_: Exception) {
+                if (videoScope == scope) {
+                    rotationInventoryComplete = false
+                    publishRotation()
+                    VideoDiagnostics.event("discovery_failed", SystemClock.elapsedRealtime() - started, "unavailable")
+                    if (videoPlayback?.active != true) VideoDiagnostics.status = "Video discovery unavailable"
+                }
+            }
+        }
+    }
+
+    private fun inlineNotice(message: String) {
+        if (!::fallbackBanner.isInitialized) return
+        fallbackBanner.text = message
+        fallbackBanner.visibility = View.VISIBLE
+        handler.postDelayed({
+            if (fallbackBanner.text == message) fallbackBanner.visibility = View.GONE
+        },4500L)
+    }
+
+    private fun showVideoProgress(message: String) {
+        videoProgressView?.apply {
+            text = message
+            visibility = View.VISIBLE
+        }
+    }
+
+    private fun hideVideoProgress() { videoProgressView?.visibility = View.GONE }
+
+    private fun clearForcedDiscovery() {
+        handler.removeCallbacks(forcedVideoTick)
+        forcedVideoScope = null
+    }
+
+    private fun cancelForcedVideo(reason: String) {
+        if (forcedVideoScope != null) {
+            VideoDiagnostics.event("forced_discovery_cancelled", SystemClock.elapsedRealtime() - forcedVideoStartedAt, reason)
+            clearForcedDiscovery()
+        }
+        if (videoPlan?.intent == VideoStart.FORCED && videoPlayback?.displayed != true) stopVideo(reason)
+        hideVideoProgress()
+    }
+
+    private fun requestNextVideo() {
+        if (!history.atLatest) {
+            inlineNotice("Return to the latest display before playing a new video.")
+            return
+        }
+        val config = ImmichSettingsStore.discoveryConfig(this)
+        val settings = VideoSettings.read(this)
+        val requested = videoScopeFor(config, settings)
+        if (requested == null) {
+            inlineNotice("Enable videos and select a valid source in settings.")
+            return
+        }
+        cancelForcedVideo("replaced_by_request")
+        stopVideo("replaced_by_request")
+        if (paused) resumePlayback()
+        forcedVideoStartedAt = SystemClock.elapsedRealtime()
+        forcedVideoScope = requested
+        forcedVideoDeadline = forcedVideoStartedAt + 65_000L
+        showVideoProgress("Video test: finding eligible videos…")
+        updateVideoInventory(config, settings)
+        tryForcedVideo()
+    }
+
+    private fun tryForcedVideo() {
+        val requested = forcedVideoScope ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (serviceScope == null) { cancelForcedVideo("dream_exit"); return }
+        val config = ImmichSettingsStore.discoveryConfig(this)
+        val settings = VideoSettings.read(this)
+        fun unavailable(reason: String, message: String) {
+            VideoDiagnostics.event("forced_discovery_failed", now - forcedVideoStartedAt, reason)
+            clearForcedDiscovery()
+            hideVideoProgress()
+            inlineNotice(message)
+        }
+        when {
+            requested != videoScopeFor(config, settings) ->
+                unavailable("source_changed", "Video source changed. Start the test again from settings.")
+            now >= forcedVideoDeadline ->
+                unavailable("timeout", "Finding eligible videos timed out. Check the Immich connection and source.")
+            !history.atLatest || interactiveController?.isOpen == true || musicSession?.isOpen == true || videoInfoOpen ->
+                cancelForcedVideo("navigation")
+            videoScope == requested && videoInventory.keys.any(::videoCandidate) -> {
+                if (paused) {
+                    showVideoProgress("Video test paused. Press OK to resume.")
+                    handler.postDelayed(forcedVideoTick, 300L)
+                    return
+                }
+                clearForcedDiscovery()
+                VideoDiagnostics.event("forced_discovery_finished", now - forcedVideoStartedAt)
+                if (!startVideo(config, settings, VideoStart.FORCED)) {
+                    unavailable("preparation_unavailable", "Video preparation unavailable. Check TV memory or video diagnostics.")
+                }
+            }
+            videoScope == requested && videoJob?.isActive != true -> {
+                if (videoInventory.isNotEmpty() && VideoDiagnostics.available?.candidates == 0) {
+                    unavailable("duration_filtered", "No videos in this source meet the current duration settings.")
+                } else {
+                    unavailable("no_playable_video", "No playable videos in this source. Check the eligible count and short video settings.")
+                }
+            }
+            else -> handler.postDelayed(forcedVideoTick, 300L)
+        }
+    }
+
+    private fun recordVideoCadence(asset: String, config: DiscoveryConfig) {
+        if (!videoFreshFrame) return
+        videoCadence.visible(asset, true)
+        prepareUpcomingVideo(config, VideoSettings.read(this))
+    }
+
+    private fun prepareUpcomingVideo(config: DiscoveryConfig, settings: VideoSettings) {
+        if (videoPlan != null) {
+            openPreparedVideo()
+            return
+        }
+        if (!settings.enabled || !videoCadence.lookahead(settings.every, 3) || paused || manualAdvance ||
+            forcedVideoScope != null || videoPlayback?.active != false || !history.atLatest ||
+            localPlayback() || activeImageView().drawable == null || !videoFailures.automaticAllowed(SystemClock.elapsedRealtime())) return
+        if (!startupGate.allowsAutomaticAudio()) return
+        startVideo(config, settings, VideoStart.AUTOMATIC)
+    }
+
+    private fun baseVideoCandidate(id: String): Boolean =
+        id !in videoDurationRejected && !videoSpanStore.incompatible(id,System.currentTimeMillis()) &&
+            (videoInventory[id]?.let { it >= videoMinimumMillis } ?: true)
+
+    private fun videoCandidate(id: String): Boolean =
+        baseVideoCandidate(id) && videoFailures.playable(id,SystemClock.elapsedRealtime())
+
+    private fun canAdvanceVideoCycle(): Boolean = rotationInventoryComplete &&
+        rotationInventoryAt?.let { System.currentTimeMillis()-it in 0..120*60_000L } == true &&
+        videoInventory.keys.none { baseVideoCandidate(it) && videoInventory[it]==null }
+
+    private fun validVideoReservation(plan: PlannedVideo): Boolean {
+        if(plan.reservation==null) return true
+        if(plan.scope!=videoScope || !videoCandidate(plan.id)) return false
+        val eligible=videoInventory.keys.filter(::baseVideoCandidate).map(videoSpanStore::asset).toSet()
+        val deferred=videoSpanStore.deferredAssets(System.currentTimeMillis())
+        val rotation=videoSpanStore.rotation()
+        return rotation.valid(plan.reservation,eligible,
+            VideoRecoveryPolicy.canRoll(rotation,eligible,deferred,canAdvanceVideoCycle(),
+                capabilityProofAt,SystemClock.elapsedRealtime()),deferred)
+    }
+
+    private fun beginVideoOpportunity() {
+        if(videoScope!=null && videoOpportunity.begin()) { videoSpanStore.beginOpportunity(); publishRotation() }
+    }
+    private fun endVideoOpportunity(outcome: OpportunityEnd) {
+        if(videoOpportunity.end(outcome)!=null && videoScope!=null) {
+            videoSpanStore.recordOpportunity(outcome)
+            publishRotation()
+        }
+    }
+
+    private fun pickRotation(): Pair<String,VideoReservation>? {
+        if (videoScope == null) return null
+        val eligible = videoInventory.keys.filter(::baseVideoCandidate).associateBy(videoSpanStore::asset)
+        if(eligible.size>MAX_ROTATION_ASSETS) return null
+        val unavailable = eligible.filterValues { !videoCandidate(it) }.keys
+        val deferred = videoSpanStore.deferredAssets(System.currentTimeMillis())
+        val held = listOfNotNull(videoPlan,aheadVideo).filter { it.scope == videoScope }
+            .map { videoSpanStore.asset(it.id) }.toSet()
+        val rotation = videoSpanStore.rotation()
+        rotation.reconcile(eligible.keys)
+        val decision=VideoRecoveryPolicy.select(rotation,eligible.keys,unavailable,held,deferred,
+            canAdvanceVideoCycle(),capabilityProofAt,SystemClock.elapsedRealtime(),videoRandom)
+        if (decision.probeNeeded) maybeProbeVideoCapability()
+        val reservation=decision.reservation ?: return null
+        VideoDiagnostics.event("rotation_selected",0L,"asset=${reservation.asset.take(10)} cycle=${rotation.cycle} rollover=${reservation.newCycle}")
+        return eligible.getValue(reservation.asset) to reservation
+    }
+
+    private fun maybeProbeVideoCapability() {
+        val now=SystemClock.elapsedRealtime()
+        if (now < capabilityProbeAt || capabilityProbeJob?.isActive == true || videoPlan != null ||
+            aheadVideo != null || videoPlayback?.active == true) return
+        val scope=videoScope ?: return
+        val prep=VideoPrepConfig.read(this) ?: return
+        val seen=videoSpanStore.rotation().seen
+        val candidates=videoInventory.keys.filter { id ->
+            baseVideoCandidate(id) && videoCandidate(id) && videoSpanStore.asset(id) in seen &&
+                videoInventory[id]?.let { it >= 2_000L } == true
+        }
+        if (candidates.isEmpty()) return
+        if (capabilityProbeTried.size >= candidates.size) capabilityProbeTried.clear()
+        val id=candidates.filterNot { it in capabilityProbeTried }.randomOrNull(videoRandom)
+            ?: candidates.random(videoRandom)
+        capabilityProbeTried.add(id)
+        capabilityProbeAt=now+120_000L
+        val trace=videoSpanStore.asset(id).take(10)
+        VideoDiagnostics.event("recovery_probe_started",0L,"asset=$trace")
+        capabilityProbeJob=serviceScope?.launch {
+            var media: PreparedMedia? = null
+            try {
+                media=VideoPrepClient(this@MyDreamService,prep).prepare(id,scope.auth.apiKey,
+                    SourceSpan(0L,2_000L),false,false,null,20_000L,trace=trace)
+                if (videoScope == scope) {
+                    capabilityProofAt=SystemClock.elapsedRealtime()
+                    VideoDiagnostics.event("recovery_probe_ready",0L,"asset=$trace")
+                    publishRotation()
+                    prepareUpcomingVideo(ImmichSettingsStore.discoveryConfig(this@MyDreamService),
+                        VideoSettings.read(this@MyDreamService))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: VideoPrepException) {
+                VideoDiagnostics.event("recovery_probe_failed",0L,"asset=$trace reason=${error.reason}")
+            } catch (_: Exception) {
+                VideoDiagnostics.event("recovery_probe_failed",0L,"asset=$trace reason=unavailable")
+            } finally {
+                media?.release()
+                capabilityProbeJob=null
+            }
+        }
+    }
+
+    private fun publishRotation() {
+        if (videoScope == null) {
+            VideoRotationDiagnostics.latest = null
+            return
+        }
+        val known = videoInventory.filter { (id,duration) -> duration != null && baseVideoCandidate(id) }
+        val pending = videoInventory.count { (id,duration) -> duration == null && baseVideoCandidate(id) }
+        val rotation = videoSpanStore.rotation()
+        val inventoryAt = rotationInventoryAt
+        val now = System.currentTimeMillis()
+        val deferred=videoSpanStore.deferredAssets(now)
+        val inventoryAssets=videoInventory.keys.map(videoSpanStore::asset).toSet()
+        VideoRotationDiagnostics.latest = RotationStats(videoScopeIdentity(requireNotNull(videoScope)),VideoDiagnostics.scope,
+            known.size.takeIf { inventoryAt != null },pending,
+            known.keys.count { videoSpanStore.asset(it) in rotation.seen },
+            rotation.cycle,videoInventory.keys.count { baseVideoCandidate(it) && !videoCandidate(it) },
+            rotationFailures,rotationFallbacks,rotationComplete,rotationPartial,rotationUnknownRanges,
+            now,rotationInventoryComplete,inventoryAt,rotationAttempted.size,rotationPrepared.size,
+            videoSpanStore.opportunityCounts(),videoOpportunity.pending,
+            videoInventory.keys.count { videoSpanStore.incompatible(it,now) },
+            videoInventory.size,deferred.count { it in inventoryAssets },
+            videoSpanStore.footageStats(),preparationReasons.toMap())
+    }
+
+    private class PlannedVideo(
+        val scope: ca.thedavisons.screensaver.immich.VideoScope?,
+        val id: String,
+        val settings: VideoSettings,
+        val cap: Long,
+        val originalDuration: Long?,
+        val span: SourceSpan,
+        val intent: VideoStart,
+        val replay: VideoSegment?,
+        val case: VideoSuiteCase?,
+        val fallbackMp4: Boolean,
+        val reservation: VideoReservation? = null
+    ) {
+        val began = SystemClock.elapsedRealtime()
+        var ready = false
+        var media: PreparedMedia? = null
+        var triedNormalization = false
+        var verifiedDirect = false
+        var counted = false
+        var observedRange = false
+    }
+
+    private fun prefetchDuringPlayback() {
+        if (aheadVideo != null || VideoPrepConfig.read(this) == null) return
+        val current = videoPlan ?: return
+        val mode = videoTestMode
+        if (mode == null && current.settings.every > 3) return
+        val case = if (mode == VideoTestMode.SUITE) testCases.getOrNull(testIndex) ?: return else null
+        val selected = if (case == null && mode==null) pickRotation() else null
+        val id = case?.reference ?: selected?.first ?: (if(mode==VideoTestMode.CONTINUOUS)
+            videoInventory.keys.filter { it!=current.id && videoCandidate(it) }.randomOrNull(videoRandom) else null) ?: return
+        val scope = current.scope
+        val prior = scope?.let { videoSpanStore.recent(id) }.orEmpty()
+        val duration = videoInventory[id]
+        val span = chooseVideoSpan(duration,current.cap,current.settings.shortClips,current.settings.clipStart,prior,videoRandom)
+        val plan = PlannedVideo(scope,id,current.settings,current.cap,duration,span,
+            if (mode == null) VideoStart.AUTOMATIC else VideoStart.FORCED,null,case,id in videoMp4,selected?.second)
+        aheadVideo = plan
+        VideoDiagnostics.event("prefetch_started",0L,case?.reference ?: "scoped")
+        prepareVideoMedia(plan, ahead = true)
+    }
+
+    private fun clearPrefetchVideo() {
+        val queued = aheadVideo
+        aheadVideo = null
+        aheadJob?.cancel()
+        aheadJob = null
+        queued?.media?.release()
+    }
+
+    private fun startVideo(
+        config: DiscoveryConfig, settings: VideoSettings, intent: VideoStart, replay: VideoSegment? = null,
+        case: VideoSuiteCase? = null
+    ): Boolean {
+        val engine = videoPlayback ?: return false
+        val scope = if (case == null) videoScopeFor(config, settings) ?: return false else null
+        if ((case == null && scope != videoScope) || engine.active || videoPlan != null) return false
+        val memory = android.app.ActivityManager.MemoryInfo()
+        getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(memory)
+        if (memory.lowMemory) {
+            VideoDiagnostics.event("preparation_deferred", 0L, "low_memory")
+            VideoDiagnostics.status = "Video preparation deferred: low TV memory"
+            videoFailures.defer(SystemClock.elapsedRealtime())
+            return false
+        }
+        val cap = clipCap(if (case != null) 7_000L else settings.effectiveDuration(intervalSecondsForSlide()), replay)
+        val warmed = aheadVideo?.takeIf { next ->
+            replay == null && next.case == case && next.scope == scope && next.cap == cap &&
+                next.settings == settings && (case != null || next.id in videoInventory && videoCandidate(next.id)) &&
+                validVideoReservation(next) && (next.reservation!=null || case!=null || videoTestMode!=null)
+        }
+        if (warmed == null) clearPrefetchVideo()
+        val selected = if (warmed == null && replay == null && case == null && videoTestMode==null) pickRotation() else null
+        val id = warmed?.id ?: case?.reference ?: replay?.id?.takeIf { it in videoInventory } ?: selected?.first
+            ?: (if(videoTestMode==VideoTestMode.CONTINUOUS) videoInventory.keys.filter(::videoCandidate).randomOrNull(videoRandom) else null) ?: return false
+        val prior = scope?.let { videoSpanStore.recent(id) }.orEmpty()
+        val duration = videoInventory[id]
+        val span = chooseVideoSpan(duration, cap, settings.shortClips, settings.clipStart, prior, videoRandom, replay)
+        if (replay != null && videoTestMode == null) {
+            cancelFrame()
+            handler.removeCallbacks(slideshowRunnable)
+        }
+        videoReplaying = replay != null
+        VideoDiagnostics.attempts++
+        VideoDiagnostics.status = "Preparing video"
+        val plan = warmed ?: PlannedVideo(scope, id, settings, cap, duration, span, intent, replay, case,id in videoMp4,selected?.second)
+        VideoDiagnostics.event("preparation_requested",0L,
+            "asset=${plan.reservation?.asset?.take(10) ?: "forced"} intent=$intent start_ms=${span.start} span_ms=${span.length}")
+        videoPlan = plan
+        if (intent == VideoStart.FORCED) showVideoProgress(testLabel("Preparing video…"))
+        if (warmed != null) {
+            aheadVideo = null
+            videoPrepareJob = aheadJob
+            aheadJob = null
+            VideoDiagnostics.event("prefetch_selected",SystemClock.elapsedRealtime()-plan.began,if (plan.ready) "ready" else "in_progress")
+            openPreparedVideo()
+        } else prepareVideoMedia(plan,normalize = replay?.normalizedRequest != null)
+        return true
+    }
+
+    private fun prepareVideoMedia(plan: PlannedVideo, normalize: Boolean = false, ahead: Boolean = false) {
+        if (plan.reservation != null && rotationAttempted.size < MAX_ROTATION_ASSETS) {
+            rotationAttempted.add(plan.reservation.asset)
+            publishRotation()
+        }
+        val prep = VideoPrepConfig.read(this)
+        if (prep == null) {
+            if (ahead) { clearPrefetchVideo(); return }
+            if (!plan.fallbackMp4 || plan.case != null || plan.replay?.normalizedRequest != null)
+                videoFinished(if (plan.replay != null) VideoEnd.REPLAY_START else VideoEnd.PREPARATION_REQUIRED,false)
+            else {
+                plan.ready = true
+                openPreparedVideo()
+            }
+            return
+        }
+        plan.ready = false
+        if (normalize) plan.triedNormalization = true
+        val work = serviceScope?.launch {
+            try {
+                val remaining = (56_000L - (SystemClock.elapsedRealtime() - plan.began)).coerceAtLeast(1L)
+                val media = VideoPrepClient(this@MyDreamService, prep).prepare(plan.id, plan.scope?.auth?.apiKey,
+                    plan.span, plan.replay != null, normalize, plan.case, remaining,
+                    requireExactWindow = plan.settings.clipStart == VideoClipStart.INTELLIGENT && plan.span.start > 0L,
+                    trace = plan.reservation?.asset?.take(10) ?: "forced")
+                if (videoPlan !== plan && aheadVideo !== plan) {
+                    media.release()
+                    return@launch
+                }
+                plan.media = media
+                capabilityProofAt = SystemClock.elapsedRealtime()
+                media.sourceDuration?.let { learnVideoDuration(plan,it) }
+                plan.verifiedDirect = media.verifiedOriginal
+                plan.ready = true
+                if (videoPlan === plan) openPreparedVideo()
+                else VideoDiagnostics.event("prefetch_ready",SystemClock.elapsedRealtime()-plan.began,plan.case?.reference ?: "scoped")
+            } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                preparationFailed(plan, VideoPrepClient.preparationWaitTimeoutReason(), normalize)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: VideoPrepException) {
+                error.sourceDuration?.let { learnVideoDuration(plan,it) }
+                preparationFailed(plan, error.reason, normalize)
+            } catch (error: Exception) {
+                preparationFailed(plan, VideoPrepClient.unexpectedFailureReason(error), normalize)
+            }
+        }
+        if (ahead) aheadJob = work else videoPrepareJob = work
+    }
+
+    private fun preparationFailed(plan: PlannedVideo, reason: String, normalizedRetry: Boolean) {
+        if (videoPlan !== plan) {
+            if (aheadVideo === plan) {
+                aheadVideo = null
+                aheadJob = null
+                VideoDiagnostics.event("prefetch_failed",SystemClock.elapsedRealtime()-plan.began,reason)
+                preparationReasons[reason]=(preparationReasons[reason] ?: 0)+1
+                noteRotationFailure(plan,reason)
+            }
+            return
+        }
+        VideoDiagnostics.event("preparation_failed", SystemClock.elapsedRealtime() - plan.began,
+            "asset=${plan.reservation?.asset?.take(10) ?: "forced"} reason=$reason")
+        preparationReasons[reason]=(preparationReasons[reason] ?: 0)+1
+        publishRotation()
+        if (videoTestMode != null || plan.intent == VideoStart.FORCED) showVideoProgress(testLabel(preparationMessage(reason)))
+        if (plan.replay?.normalizedRequest == null && canFallbackToDirectVideo(plan.fallbackMp4, plan.case != null, normalizedRetry, reason)) {
+            plan.ready = true
+            openPreparedVideo()
+        } else {
+            val result = when (reason) {
+                "unsupported_container", "video_stream_missing" -> VideoEnd.UNSUPPORTED
+                "saved_segment_unavailable" -> VideoEnd.REPLAY_START
+                else -> VideoEnd.PREPARATION_SERVICE
+            }
+            videoFinished(result, false, preparationMessage(reason), failureCode=reason)
+        }
+    }
+
+    private fun openPreparedVideo() {
+        val plan = videoPlan ?: return
+        val engine = videoPlayback ?: return
+        if (!plan.ready || engine.active) return
+        if (plan.replay == null && preparedBelowMinimum(plan.media,videoMinimumMillis)) {
+            VideoDiagnostics.event("handoff_blocked",SystemClock.elapsedRealtime()-plan.began,
+                "asset=${plan.reservation?.asset?.take(10) ?: "forced"} reason=below_minimum source_ms=${plan.media?.sourceDuration ?: -1} span_ms=${plan.media?.span ?: -1}")
+            videoFinished(VideoEnd.BELOW_MINIMUM,false,failureCode="below_minimum")
+            return
+        }
+        if (!validVideoReservation(plan)) {
+            VideoDiagnostics.event("handoff_blocked",SystemClock.elapsedRealtime()-plan.began,
+                "asset=${plan.reservation?.asset?.take(10) ?: "forced"} reason=rotation_revalidate duration_ms=${videoInventory[plan.id] ?: -1}")
+            stopVideo("rotation_revalidate"); return
+        }
+        if (plan.intent == VideoStart.AUTOMATIC &&
+            (paused || !videoCadence.lookahead(plan.settings.every, 1) || localPlayback())) {
+            VideoDiagnostics.event("handoff_wait",SystemClock.elapsedRealtime()-plan.began,
+                "asset=${plan.reservation?.asset?.take(10) ?: "forced"} paused=$paused cadence=${videoCadence.lookahead(plan.settings.every,1)} local=${localPlayback()}")
+            return
+        }
+        VideoDiagnostics.event("player_start",SystemClock.elapsedRealtime()-plan.began,
+            "asset=${plan.reservation?.asset?.take(10) ?: "forced"} intent=${plan.intent}")
+        if (!engine.start(plan.scope?.auth, plan.id, plan.originalDuration, plan.settings, plan.cap,
+                plan.intent, plan.replay, paused, plan.span, plan.media)) {
+            videoFinished(VideoEnd.PLAYER, false)
+            return
+        }
+        if (plan.reservation != null && rotationPrepared.size < MAX_ROTATION_ASSETS) {
+            rotationPrepared.add(plan.reservation.asset)
+            publishRotation()
+        }
+        plan.media = null // The player owns the downloaded clip through release.
+        if (plan.intent == VideoStart.FORCED) showVideoProgress(testLabel("Waiting for the first frame…"))
+    }
+
+    private fun testLabel(message: String): String = testCase?.let {
+        "${it.labelLine()} • ${it.expectation.replace('_', ' ')} • marker ${it.marker}\n$message"
+    } ?: message
+
+    private fun writeTestReport() {
+        VideoDiagnostics.testResults = testResults.entries.joinToString("\n", prefix = "Video acceptance cases\n") { (id, row) ->
+            val expected = testCases.firstOrNull { it.reference == id }?.expectation ?: "unknown"
+        "$id expected=$expected ${row.summary()}"
+        }
+    }
+
+    private fun startVideoTest(mode: VideoTestMode) {
+        videoTestMode = mode
+        testIndex = 0
+        testCases = emptyList()
+        testCase = null
+        testResults.clear()
+        if (mode == VideoTestMode.SUITE) {
+            val prep = VideoPrepConfig.read(this) ?: run {
+                showVideoProgress("Video preparation service is unavailable. Back returns to settings.")
+                return
+            }
+            showVideoProgress("Reading the video acceptance suite…")
+            testListJob = serviceScope?.launch {
+                try {
+                    testCases = VideoPrepClient(this@MyDreamService, prep).suite()
+                    testCases.forEach { testResults[it.reference] = VideoTestProgress() }
+                    writeTestReport()
+                    runNextVideoTest()
+                } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                    showVideoProgress("The acceptance suite request timed out. Back returns to settings.")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: VideoPrepException) {
+                    showVideoProgress(preparationMessage(e.reason) + " Back returns to settings.")
+                } catch (_: Exception) {
+                    showVideoProgress("The acceptance suite is unavailable. Check service setup. Back returns to settings.")
+                }
+            }
+        } else {
+            val config = ImmichSettingsStore.discoveryConfig(this)
+            val settings = VideoSettings.read(this)
+            updateVideoInventory(config, settings)
+            testDiscoveryDeadline = SystemClock.elapsedRealtime() + 65_000L
+            runNextVideoTest()
+        }
+    }
+
+    private fun runNextVideoTest(replayLast: Boolean = false) {
+        handler.removeCallbacks(videoTestAdvance)
+        val mode = videoTestMode ?: return
+        if (paused) return
+        val config = ImmichSettingsStore.discoveryConfig(this)
+        val settings = VideoSettings.read(this)
+        if (mode == VideoTestMode.SUITE) {
+            if (testCases.isEmpty()) return
+            val next = if (replayLast) testCase else testCases.getOrNull(testIndex++)
+            if (next == null) {
+                showVideoProgress("Acceptance suite complete. Open Diagnostics in Settings for per-case results. Back exits.")
+                return
+            }
+            testCase = next
+            val profile = settings.copy(shortClips = VideoShortPolicy(ShortVideoHandling.SLOW, 2))
+            if (!startVideo(config, profile, VideoStart.FORCED, case = next)) {
+                testResults[next.reference]?.outcome = "preparation_unavailable"
+                writeTestReport()
+                showVideoProgress(testLabel("Preparation unavailable. Press Right for the next case."))
+            }
+            return
+        }
+        updateVideoInventory(config, settings)
+        if (videoJob?.isActive == true && videoInventory.isEmpty() && SystemClock.elapsedRealtime() < testDiscoveryDeadline) {
+            showVideoProgress("Finding eligible videos in the selected source…")
+            handler.postDelayed(videoTestAdvance, 500L)
+            return
+        }
+        val saved = testLastVideo.takeIf { replayLast }
+        if (!startVideo(config, settings, if (saved == null) VideoStart.FORCED else VideoStart.HISTORY, saved)) {
+            showVideoProgress("No playable video in the selected source. Right retries or Back exits.")
+        }
+    }
+
+    private fun handleVideoTestKey(event: KeyEvent): Boolean {
+        val key = event.keyCode
+        if (key == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) finish()
+            return true
+        }
+        val navigation = key in listOf(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER)
+        if (!navigation) return false
+        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return true
+        val ok = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
+        if (videoInfoOpen && key !in listOf(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            when {
+                key == KeyEvent.KEYCODE_DPAD_UP -> { videoInfoFocus--; renderVideoInfo() }
+                key == KeyEvent.KEYCODE_DPAD_DOWN -> { videoInfoFocus++; renderVideoInfo() }
+                ok -> {
+                    val choice = videoInfoChoices().getOrNull(videoInfoFocus)
+                    if (choice == "Record visual pass" || choice == "Record visual failure") {
+                        testCase?.reference?.let { testResults[it]?.visual = if (choice == "Record visual pass") "pass" else "fail" }
+                        writeTestReport()
+                    }
+                    closeVideoInfo()
+                    resumePlayback()
+                }
+            }
+            return true
+        }
+        when {
+            key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                if (key == KeyEvent.KEYCODE_DPAD_RIGHT && videoPlan != null) {
+                    testCase?.reference?.let { testResults[it]?.outcome = "skipped_by_owner" }
+                    writeTestReport()
+                }
+                stopVideo("test_navigation")
+                if (paused) {
+                    paused = false
+                    interactiveOverlay?.paused(false)
+                    handler.removeCallbacks(autoResume)
+                }
+                runNextVideoTest(replayLast = key == KeyEvent.KEYCODE_DPAD_LEFT)
+            }
+            key == KeyEvent.KEYCODE_DPAD_UP && videoPlayback?.displayed == true -> showVideoInfo()
+            ok -> if (paused) resumePlayback() else freezePlayback()
+        }
+        return true
+    }
+
+    private fun showVideo(segment: VideoSegment, poster: Bitmap?, committed: () -> Unit) {
+        cancelFrame()
+        handler.removeCallbacks(slideshowRunnable)
+        activeImageView().animate().withEndAction(null).cancel()
+        frameBackground.pauseMotion()
+        if (!displayHandoff.holding && photoDeck.alpha > 0f) {
+            DisplayHandoff.snapshot(photoDeck)?.let(displayHandoff::cover)
+        }
+        videoBackground.show(poster ?: frameBackground.targetBitmap() ?: neutralVideoPoster, 0L)
+        photoDeck.alpha = 0f
+        fallbackBanner.visibility = View.GONE
+        if (videoTestMode == null) hideVideoProgress()
+        else {
+            testLastVideo = segment
+            testCase?.reference?.let { id -> testResults[id]?.apply {
+                visible = true
+                readiness = "ready"
+                outcome = "playing"
+                surface = VideoDiagnostics.surface
+            } }
+            writeTestReport()
+            showVideoProgress(testLabel("Playing • Up for information • Left replay • Right next"))
+        }
+        val plan = videoPlan
+        if (!videoReplaying && videoTestMode == null) {
+            videoCadence.reset()
+            if (isInteractive && history.atLatest) {
+                history.append(RememberedDisplay(null, null, emptyList(), null, segment))
+            }
+        }
+        VideoDiagnostics.plays++
+        VideoDiagnostics.status = "Playing video"
+        val interval = intervalSecondsForSlide()
+        displayHandoff.reveal(transitionModeForSlide(),transitionDurationMs(interval),false,committed)
+        if (plan?.case != null || videoTestMode==VideoTestMode.CONTINUOUS) prefetchDuringPlayback()
+    }
+
+    private fun videoQualified(watch: VideoWatch) {
+        recordVideoPresentation(videoPlan,watch,false)
+        if (videoPlan?.reservation != null) prefetchDuringPlayback()
+    }
+
+    private fun recordVideoPresentation(plan: PlannedVideo?, watch: VideoWatch?, terminal: Boolean) {
+        val reservation = plan?.reservation ?: return
+        if (plan.scope != videoScope || watch == null) return
+        if (watch.presented && !plan.counted) {
+            // Inventory can refresh during handoff. Do not reset a newly incomplete cycle.
+            val stillValid=validVideoReservation(plan)
+            if(stillValid || !reservation.newCycle && reservation.asset !in videoSpanStore.rotation().seen)
+                videoSpanStore.present(reservation)
+            else rotationFallbacks++
+            plan.counted = true
+            if(plan.intent==VideoStart.AUTOMATIC) endVideoOpportunity(OpportunityEnd.PLAYED)
+            videoFailures.success(plan.id)
+            videoSpanStore.clearDeferred(plan.id)
+            videoPlayback?.measuredOriginalDuration?.let { learnVideoDuration(plan,it) }
+            watch.source?.let {
+                videoSpanStore.displayed(plan.id,it,false)
+                plan.observedRange = true
+            }
+            VideoDiagnostics.event("rotation_presented",watch.visibleMs,
+                "cycle=${videoSpanStore.rotation().cycle} fallback=${reservation.fallback} source_observed=${watch.source != null}")
+            publishRotation()
+        }
+        if (terminal && plan.counted) {
+            if (watch.completed) rotationComplete++ else rotationPartial++
+            if (watch.source == null) rotationUnknownRanges++
+            else videoSpanStore.displayed(plan.id,watch.source,plan.observedRange)
+            VideoDiagnostics.event("rotation_outcome",watch.visibleMs,
+                "completed=${watch.completed} source_observed=${watch.source != null} source_covered_ms=${watch.source?.length ?: 0L}")
+            publishRotation()
+        }
+    }
+
+    private fun learnVideoDuration(plan: PlannedVideo, duration: Long) {
+        if (plan.scope == videoScope && plan.id in videoInventory && videoInventory[plan.id] != duration) {
+            videoInventory = videoInventory + (plan.id to duration)
+            VideoDiagnostics.available = videoInventory.values.videoDurationCounts(videoMinimumMillis)
+            publishRotation()
+        }
+    }
+
+    private fun noteRotationFailure(plan: PlannedVideo, reason: String? = null) {
+        if (plan.reservation == null || plan.scope != videoScope) return
+        rotationFailures++
+        val action=videoRecovery.record(plan.id,reason,SystemClock.elapsedRealtime(),System.currentTimeMillis())
+        when(action) {
+            VideoRecoveryAction.INFRASTRUCTURE ->
+                VideoDiagnostics.event("rotation_service_unavailable",0L,"reason=${reason ?: "unknown"}")
+            VideoRecoveryAction.QUARANTINE ->
+                VideoDiagnostics.event("video_incompatible",0L,reason.orEmpty())
+            VideoRecoveryAction.DEFER ->
+                VideoDiagnostics.event("rotation_deferred",0L,"asset=${plan.reservation.asset.take(10)} reason=$reason")
+            else -> {}
+        }
+        publishRotation()
+    }
+
+    private fun retainVideo(bitmap: Bitmap?, bounds: RectF?) {
+        DisplayHandoff.composition(videoDeck,bitmap,bounds,videoBackground.targetBitmap())
+            ?.let(displayHandoff::cover)
+    }
+
+    private fun stopVideo(reason: String = "navigation") {
+        val engine = videoPlayback
+        val shown = engine?.displayed == true
+        val plan = videoPlan
+        val watch = engine?.watch()
+        recordVideoPresentation(plan,watch,true)
+        endVideoOpportunity(OpportunityEnd.DEFERRED)
+        if (plan?.reservation != null && shown && watch?.presented != true) {
+            videoFailures.skipBriefly(plan.id,SystemClock.elapsedRealtime())
+            publishRotation()
+        }
+        videoPlan = null
+        if (reason != "test_navigation") clearPrefetchVideo()
+        videoPrepareJob?.cancel()
+        videoPrepareJob = null
+        plan?.media?.release()
+        if (plan?.intent == VideoStart.FORCED) hideVideoProgress()
+        if (shown && reason != "dream_exit") engine?.retainImmediately()
+        engine?.stop(reason)
+        if (reason == "dream_exit" && ::displayHandoff.isInitialized) displayHandoff.clear()
+        if (videoInfoOpen) closeVideoInfo()
+        videoReplaying = false
+    }
+
+    private fun videoFinished(reason: VideoEnd, shown: Boolean, preparationFailure: String? = null, watch: VideoWatch? = null, failureCode: String? = null) {
+        val issue = preparationFailure ?: reason.userMessage
+        val plan = videoPlan
+        if (!shown && plan?.verifiedDirect == true && !plan.triedNormalization &&
+            reason in setOf(VideoEnd.UNSUPPORTED, VideoEnd.PLAYER, VideoEnd.NO_FRAME, VideoEnd.SEEK_UNAVAILABLE) &&
+            SystemClock.elapsedRealtime() - plan.began < 54_000L) {
+            VideoDiagnostics.event("conversion_retry", SystemClock.elapsedRealtime() - plan.began, reason.code)
+            prepareVideoMedia(plan, normalize = true)
+            return
+        }
+        recordVideoPresentation(plan,watch,true)
+        if(plan?.intent==VideoStart.AUTOMATIC) {
+            if(reason.failed && !shown && videoCadence.due(plan.settings.every) && !videoOpportunity.pending) beginVideoOpportunity()
+            endVideoOpportunity(if(reason.failed) OpportunityEnd.FAILED else OpportunityEnd.DEFERRED)
+        }
+        videoPlan = null
+        plan?.media?.release()
+        videoPrepareJob = null
+        val forced = plan?.intent == VideoStart.FORCED
+        if (reason.failed) {
+            VideoDiagnostics.skips++
+            val now = SystemClock.elapsedRealtime()
+            if (plan?.reservation != null) {
+                if (reason.durationRejected && reason != VideoEnd.DURATION_UNKNOWN) videoDurationRejected.add(plan.id)
+                noteRotationFailure(plan,failureCode ?: reason.code)
+            } else if (plan?.replay == null) videoFailures.defer(now)
+            VideoDiagnostics.status = "Skipped: $issue"
+
+            if (!shown && !videoReplaying && plan?.let { videoCadence.due(it.settings.every) } == true) videoCadence.reset()
+            if (videoTestMode == null && (forced || videoReplaying)) inlineNotice(issue)
+        } else VideoDiagnostics.status = "Ready"
+        hideVideoProgress()
+        if (videoInfoOpen) closeVideoInfo()
+        val resumePhotos = shown || videoReplaying
+        videoReplaying = false
+        if (videoTestMode != null) {
+            testCase?.reference?.let { id -> testResults[id]?.apply {
+                surface = VideoDiagnostics.surface
+                if (!visible) readiness = if (plan?.ready == true) "prepared" else "not_ready"
+                outcome = when {
+                    !reason.failed -> "completed"
+                    reason.durationRejected -> "skip_${reason.code}"
+                    else -> "failed_${reason.code}"
+                }
+            } }
+            writeTestReport()
+            showVideoProgress(testLabel(if (reason.failed) issue else "Playback complete."))
+            if (!paused) handler.postDelayed(videoTestAdvance, when {
+                aheadVideo?.ready == true -> 0L
+                reason.failed && videoTestMode == VideoTestMode.CONTINUOUS -> 5_000L
+                else -> 1_000L
+            })
+        } else if (resumePhotos && !paused) scheduleNextFrame(0L)
+    }
+
+    private fun closeVideoInfo() {
+        videoInfoJob?.cancel(); videoInfoJob=null; videoInfoOpen=false; interactiveOverlay?.hide()
+    }
+    private fun videoInfoChoices(): List<String> = when {
+        videoTestMode == VideoTestMode.SUITE -> listOf("Close information", "Record visual pass", "Record visual failure")
+        videoTestMode == VideoTestMode.CONTINUOUS -> listOf("Close information")
+        VideoSettings.read(this).enabled && history.atLatest -> listOf("Close information", "Play next video")
+        else -> listOf("Close information")
+    }
+    private fun renderVideoInfo() {
+        val choices=videoInfoChoices()
+        videoInfoFocus=videoInfoFocus.coerceIn(0,choices.lastIndex)
+        interactiveOverlay?.show("Video information",videoInfoBody,choices,videoInfoFocus,"▲ ▼ Navigate   OK Select")
+    }
+    private fun showVideoInfo() {
+        val engine=videoPlayback ?: return
+        freezePlayback(); videoInfoOpen=true; videoInfoFocus=0
+        val segment=engine.segment
+        val duration=engine.duration?.let { "\nFull video: ${it/1000} s" }.orEmpty()
+        val speed = String.format(java.util.Locale.ROOT, "%.2f", segment.speed)
+        val body="Clip start: ${segment.start/1000} s\nPlayback: ${engine.elapsed/1000} / ${segment.cap/1000} s$duration\nSpeed: $speed×\nMuted video • Spotify independent"
+        fun show(extra: String) { videoInfoBody=body+extra; renderVideoInfo() }
+        show("")
+        if (videoTestMode == VideoTestMode.SUITE) return
+        val auth=videoScope?.auth ?: return
+        videoInfoJob?.cancel()
+        videoInfoJob=serviceScope?.launch {
+            try {
+                val detail=kotlinx.coroutines.withTimeout(5000L) { PhotoInformation.load(auth,segment.id) }
+                if(videoInfoOpen && videoPlayback?.segment==segment) show("\n\n"+PhotoInformation.text(detail))
+            } catch(_: kotlinx.coroutines.TimeoutCancellationException) { } catch(e: CancellationException) { throw e } catch(_: Exception) { }
+        }
+    }
+
     private val history = DisplayHistory<RememberedDisplay>()
     private var interactiveController: InteractiveController? = null
     private var musicSession: SpotifyMusicSession? = null
+    private var startupVolume: SpotifyVolumeController? = null
+    private val startupGate = StartupAudioGate()
+    private var dreamActive = false
+    private var volumeSessionClosed = false
+    private var rootContainer: FrameLayout? = null
 
     // Android 10 can signal low memory while the dream remains visible. Drop older
     // previews without recycling a bitmap which may still be attached to a view.
@@ -93,17 +1054,23 @@ class MyDreamService : DreamService() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if(event.keyCode in listOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE, KeyEvent.KEYCODE_MUTE)) {
+            if(event.action==KeyEvent.ACTION_DOWN) startupVolume?.userVolume()
+            return super.dispatchKeyEvent(event)
+        }
+        if (videoTestMode != null && handleVideoTestKey(event)) return true
         val controller = interactiveController
         val navigation = event.keyCode in listOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN)
         if (isInteractive && event.keyCode == KeyEvent.KEYCODE_BACK) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 backClosesMusic = musicSession?.isOpen == true
-                backClosesPanel = controller?.isOpen == true
+                backClosesPanel = controller?.isOpen == true || videoInfoOpen
             }
             if (event.action == KeyEvent.ACTION_UP) {
                 if (!event.isCanceled) {
                     if (backClosesMusic) musicSession?.key(event.keyCode)
+                    else if (videoInfoOpen) closeVideoInfo()
                     else if (backClosesPanel) controller?.key(event.keyCode) else finish()
                 }
                 backClosesPanel = false
@@ -116,8 +1083,29 @@ class MyDreamService : DreamService() {
                     (musicSession?.isOpen == true && event.keyCode in listOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)))) {
                 val music = musicSession
                 if (music?.isOpen == true) music.key(event.keyCode)
-                else if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && controller.isOpen.not() && music != null) music.open()
-                else controller.key(event.keyCode)
+                else if (videoInfoOpen) {
+                    resetInteractionTimeout()
+                    when(event.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_UP -> { videoInfoFocus--; renderVideoInfo() }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> { videoInfoFocus++; renderVideoInfo() }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            val playNext=videoInfoChoices().getOrNull(videoInfoFocus)=="Play next video"
+                            closeVideoInfo()
+                            if(playNext) { stopVideo(); requestNextVideo() }
+                        }
+                    }
+                }
+                else if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && videoPlayback?.displayed == true && !controller.isOpen) {
+                    showVideoInfo()
+                }
+                else if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && !controller.isOpen && music != null) {
+                    cancelForcedVideo("navigation")
+                    music.open()
+                }
+                else {
+                    if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && !controller.isOpen) cancelForcedVideo("navigation")
+                    controller.key(event.keyCode)
+                }
             }
             return true
         }
@@ -125,10 +1113,17 @@ class MyDreamService : DreamService() {
     }
 
     private fun freezePlayback() {
-        if (paused || activeImageView().drawable == null && !transitioning) return
+        if (paused || videoTestMode == null && activeImageView().drawable == null && !transitioning &&
+            videoPlayback?.active != true && videoPlan == null) return
         paused = true
         interactiveOverlay?.paused(true)
         handler.removeCallbacks(slideshowRunnable)
+        if (::displayHandoff.isInitialized) displayHandoff.pause(true)
+        videoPlayback?.pause(true)
+        if (videoPlayback?.intent == VideoStart.FORCED && videoPlayback?.displayed == false) {
+            showVideoProgress("Video test paused. Press OK to resume.")
+        }
+        if (videoPlayback?.displayed == true) { resetInteractionTimeout(); return }
         if (!transitioning) {
             cancelFrame()
             activeImageView().animate().withEndAction(null).cancel()
@@ -144,6 +1139,17 @@ class MyDreamService : DreamService() {
         manualAdvance = false
         interactiveOverlay?.paused(false)
         handler.removeCallbacks(autoResume)
+        if(videoInfoOpen) closeVideoInfo()
+        if (::displayHandoff.isInitialized) displayHandoff.pause(false)
+        videoPlayback?.pause(false)
+        if (videoPlayback?.intent == VideoStart.FORCED && videoPlayback?.displayed == false) {
+            showVideoProgress("Video test: preparing the first frame…")
+        }
+        if (videoTestMode != null) {
+            if (videoPlan == null) runNextVideoTest()
+            return
+        }
+        if (videoPlayback?.displayed == true || videoPlayback?.intent == VideoStart.HISTORY) return
         frameBackground.resumeMotion()
         if (!transitioning) {
             if (activeImageView().drawable != null) {
@@ -155,7 +1161,7 @@ class MyDreamService : DreamService() {
     }
 
     private fun rememberDisplay(update: Boolean = false) {
-        if (!isInteractive || !history.atLatest) return
+        if (!isInteractive || !history.atLatest || videoPlayback?.displayed == true || (update && history.current?.video != null)) return
         val drawable = activeImageView().drawable ?: return
         val w = drawable.intrinsicWidth.coerceAtLeast(1)
         val h = drawable.intrinsicHeight.coerceAtLeast(1)
@@ -175,6 +1181,16 @@ class MyDreamService : DreamService() {
     }
 
     private fun showRemembered(display: RememberedDisplay) {
+        stopVideo()
+        val segment = display.video
+        if(segment != null) {
+            val config=ImmichSettingsStore.discoveryConfig(this)
+            if (!startVideo(config, VideoSettings.read(this), VideoStart.HISTORY, segment)) {
+                inlineNotice("Video no longer available")
+                if(!paused) scheduleNextFrame(0L)
+            }
+            return
+        }
         cancelFrame()
         for (view in listOf(primaryImageView, secondaryImageView)) view.animate().withEndAction(null).cancel()
         activeImageView().dividerSplit = display.split
@@ -190,6 +1206,10 @@ class MyDreamService : DreamService() {
         fallbackBanner.visibility = View.GONE
         frameBackground.clear()
         display.background?.let { frameBackground.show(it, 0L) }
+        photoDeck.alpha = 1f
+        if (displayHandoff.holding) {
+            displayHandoff.reveal(transitionModeForSlide(),transitionDurationMs(intervalSecondsForSlide()), false)
+        }
         pendingMotion = null
         if (!paused) {
             pendingMotion = PhotoMotion.choose(slideshowRandom, null)
@@ -214,20 +1234,25 @@ class MyDreamService : DreamService() {
         if (!rect.intersect(0f, 0f, view.width.toFloat(), view.height.toFloat())) { overlay.highlight(null); return }
         view.matrix.mapRect(rect)
         rect.offset(view.left.toFloat(), view.top.toFloat())
-        val parent = view.parent as? View ?: return
+        val parent = (view.parent as? View)?.parent as? View ?: return
+        rect.offset(photoDeck.left.toFloat(),photoDeck.top.toFloat())
         if (rect.intersect(parent.paddingLeft.toFloat(), parent.paddingTop.toFloat(), (parent.width-parent.paddingRight).toFloat(), (parent.height-parent.paddingBottom).toFloat())) overlay.highlight(rect)
         else overlay.highlight(null)
     }
 
     private fun previousDisplay() {
-        if (transitioning || manualAdvance) { Toast.makeText(this, "Wait for the next photo", Toast.LENGTH_SHORT).show(); return }
+        cancelForcedVideo("navigation")
+        if (videoPlayback?.displayed == false) stopVideo("navigation")
+        if (transitioning || manualAdvance) { inlineNotice("Wait for the next photo"); return }
         freezePlayback()
-        history.back()?.let(::showRemembered) ?: Toast.makeText(this, "No earlier photo in history", Toast.LENGTH_SHORT).show()
+        history.back()?.let(::showRemembered) ?: inlineNotice("No earlier photo in history")
     }
 
     private fun nextDisplay() {
-        if (transitioning || manualAdvance) { Toast.makeText(this, "Wait for the next photo", Toast.LENGTH_SHORT).show(); return }
+        cancelForcedVideo("navigation")
+        if (transitioning || manualAdvance) { inlineNotice("Wait for the next photo"); return }
         history.forward()?.let { showRemembered(it); return }
+        stopVideo("navigation")
         handler.removeCallbacks(slideshowRunnable)
         cancelFrame()
         manualAdvance = paused
@@ -251,8 +1276,18 @@ class MyDreamService : DreamService() {
     private var incomingAssets = emptySet<String>()
     private var playbackImages: PlaybackImages? = null
     private val sourceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if(key == null || key.startsWith(VideoSettings.PREFIX)) {
+            cancelForcedVideo("settings_changed"); stopVideo("settings_changed"); videoCadence.reset()
+            videoDurationRejected.clear()
+            if(serviceScope != null) {
+                updateVideoInventory(ImmichSettingsStore.discoveryConfig(this),VideoSettings.read(this))
+                if(!paused && !transitioning) scheduleNextFrame(0L)
+            }
+        }
         if (ImmichSettingsStore.isDiscoverySourceKey(key) && serviceScope != null) {
-            maybeRefreshRemotePhotos(ImmichSettingsStore.discoveryConfig(this))
+            val config=ImmichSettingsStore.discoveryConfig(this)
+            maybeRefreshRemotePhotos(config)
+            updateVideoInventory(config,VideoSettings.read(this))
         }
     }
 
@@ -274,6 +1309,7 @@ class MyDreamService : DreamService() {
     private var smartGeneration = 0
     private var smartLoadedGeneration = -1
     private var smartFallback = false
+    private var smartRetryAt = 0L
     private var fixedNextIndex = 0
     private var fixedPositions = emptyMap<String, Int>()
     private var frameGeneration = 0L
@@ -311,6 +1347,7 @@ class MyDreamService : DreamService() {
 
         override fun run() {
             if (paused && !manualAdvance) return
+            if (videoTestMode != null || videoPlayback?.displayed == true || videoPlan?.intent == VideoStart.HISTORY) return
             if (transitioning) { scheduleNextFrame(500L); return }
             if (!history.atLatest) { history.forward()?.let(::showRemembered); return }
             val intervalMs = intervalSecondsForSlide()
@@ -325,6 +1362,19 @@ class MyDreamService : DreamService() {
                 val loadingSince = primaryLoadingSince
                 if (loadingSince != null && SystemClock.elapsedRealtime() - loadingSince < 30_000L) return
                 cancelFrame()
+                val videoSettings=VideoSettings.read(this@MyDreamService)
+                updateVideoInventory(config,videoSettings)
+                videoFreshFrame = videoSettings.enabled
+                val engine = videoPlayback
+                if(videoSettings.enabled && startupGate.allowsAutomaticAudio() && videoCadence.due(videoSettings.every)) {
+                    beginVideoOpportunity()
+                    val plan=videoPlan
+                    if(plan?.intent==VideoStart.AUTOMATIC && !validVideoReservation(plan)) stopVideo("rotation_revalidate")
+                    if(engine?.intent==VideoStart.AUTOMATIC && !localPlayback() && engine.present()) return
+                    endVideoOpportunity(OpportunityEnd.DEFERRED)
+                    videoCadence.reset()
+                }
+                prepareUpcomingVideo(config, videoSettings)
 
                 val activeRemoteImages = discovery.urls
 
@@ -332,25 +1382,28 @@ class MyDreamService : DreamService() {
                     if (activeImageView().drawable != null) fallbackBanner.visibility = View.GONE
                     val offline = localPlayback()
                     val smart = if (config.smart) loadSmart(config, offline) else null
-                    if (config.smart && smart == null && !smartFallback) return
+                    if (config.smart && smart == null && (!offline || !smartFallback)) return
                     val settings = if (smart == null) null else RotationControls.read(this@MyDreamService)
                     val local = if (offline) cachedAssets else null
                     val blocked = visibleAssets + incomingAssets
-                    val choice = if (settings == null) null else smart?.choose(settings, blocked, local)
-                        ?: smart?.choose(settings, emptySet(), local)
+                    val choice = if (settings == null) null else smart?.choose(settings, blocked, local,
+                        allowNewCycle=discovery.lastSuccess?.let { System.currentTimeMillis()-it in 0..120*60_000L }==true && discovery.lastFailure==null)
+                        ?: if(offline) smart?.choose(settings,emptySet(),local,allowNewCycle=false) else null
                     val shuffle = if (config.shuffle && !config.smart) shuffleRotation(config) else null
                     if (config.shuffle && !config.smart && shuffle == null) return
                     val asset = if (smart != null) choice?.photo?.id
                         else if (offline) offlineAsset(shuffle, true, blocked)
                         else if (shuffle != null) shuffle.nextPrimary() else orderedIds.getOrNull(fixedNextIndex)
-                    if (asset != null) displayRemoteImageWithTransition(
+                    if (asset != null) {
+                        videoCadence.beginPhotoDisplay()
+                        displayRemoteImageWithTransition(
                         asset = asset,
                         shuffle = shuffle,
                         config = config,
                         offline = offline,
                         intervalMs = intervalMs,
                         smart = smart, smartChoice = choice, smartSettings = settings
-                    ) else if (activeImageView().drawable == null) {
+                    ) } else if (activeImageView().drawable == null) {
                         showRemoteStatus(if (offline) "Immich unavailable. No eligible cached photographs."
                             else "Waiting for an eligible photograph...")
                     }
@@ -383,15 +1436,22 @@ class MyDreamService : DreamService() {
 
     private fun scheduleNextFrame(delayMs: Long) {
         handler.removeCallbacks(slideshowRunnable)
-        if (serviceScope != null && !paused) handler.postDelayed(slideshowRunnable, delayMs)
+        if (serviceScope != null && videoTestMode == null && !paused && videoPlayback?.displayed != true) handler.postDelayed(slideshowRunnable, delayMs)
     }
 
     override fun onAttachedToWindow() {
 
         super.onAttachedToWindow()
         Log.d(TAG, "onAttachedToWindow")
+        dreamActive = true
+        volumeSessionClosed = false
+        rootContainer = null
+        musicSession = null
+        startupGate.reset()
 
-        isInteractive = InteractiveSettings.enabled(this)
+        val launchMode = videoTestRequest.take(
+            videoScopeFor(ImmichSettingsStore.discoveryConfig(this), VideoSettings.read(this)), SystemClock.elapsedRealtime())
+        isInteractive = launchMode != null || InteractiveSettings.enabled(this)
         isFullscreen = true
 
         frameBackground = FixedPhotoBackground(this)
@@ -407,28 +1467,34 @@ class MyDreamService : DreamService() {
             gravity = Gravity.START
         }
 
+        val videoLayer = FrameLayout(this)
+        videoBackground = FixedPhotoBackground(this)
+        videoDeck = FrameLayout(this).apply {
+            setBackgroundColor(0xff20242a.toInt())
+            addView(videoBackground,FrameLayout.LayoutParams(-1,-1))
+            addView(videoLayer,FrameLayout.LayoutParams(-1,-1))
+        }
+        photoDeck = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            addView(frameBackground,FrameLayout.LayoutParams(-1,-1))
+            addView(primaryImageView,FrameLayout.LayoutParams(-1,-1))
+            addView(secondaryImageView,FrameLayout.LayoutParams(-1,-1))
+        }
+        val retained = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_XY
+            visibility = View.GONE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        displayHandoff = DisplayHandoff(retained)
         val container = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             val rim = dp(24)
             setPadding(rim, rim, rim, rim)
             clipToPadding = true
             foreground = PictureFrameRim(rim)
-            addView(frameBackground, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-            addView(
-                primaryImageView,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
-                )
-            )
-            addView(
-                secondaryImageView,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
-                )
-            )
+            addView(videoDeck, FrameLayout.LayoutParams(-1,-1))
+            addView(photoDeck, FrameLayout.LayoutParams(-1,-1))
+            addView(retained, FrameLayout.LayoutParams(-1,-1))
             addView(
                 fallbackBanner,
                 FrameLayout.LayoutParams(
@@ -439,7 +1505,28 @@ class MyDreamService : DreamService() {
             )
         }
 
+        videoProgressView = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setBackgroundColor(0xdd1a1a1a.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            visibility = View.GONE
+            container.addView(this, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+        }
         setContentView(container)
+        rootContainer = container
+        VideoDiagnostics.reset()
+        videoFailures.reset()
+        startupVolume = SpotifyVolumeController(applicationContext)
+        videoPlayback = VideoPlayback(this, videoLayer, handler, videoRandom,
+            canPresent = {
+                !transitioning && interactiveController?.isOpen != true && musicSession?.isOpen != true &&
+                    !videoInfoOpen && startupGate.allowsPresentation()
+            },
+            visible = ::showVideo,
+            retain = ::retainVideo,
+            qualified = ::videoQualified,
+            finished = { reason, shown, watch -> videoFinished(reason,shown,watch=watch) })
 
         serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also {
             playbackImages = PlaybackImages(applicationContext, it)
@@ -452,17 +1539,54 @@ class MyDreamService : DreamService() {
                 toggle = { if (!manualAdvance) { if (paused) resumePlayback() else freezePlayback() } },
                 previous = ::previousDisplay, next = ::nextDisplay, touch = ::resetInteractionTimeout,
                 canOpen = {
-                    val ready = !transitioning && !manualAdvance && activeImageView().drawable != null
-                    if (!ready) Toast.makeText(this, "Wait for the current photograph", Toast.LENGTH_SHORT).show()
+                    val ready = !transitioning && !manualAdvance && videoPlayback?.displayed != true && activeImageView().drawable != null
+                    if (!ready) inlineNotice("Wait for the current photograph")
                     ready
-                }, highlight = ::highlightPhoto)
+                }, highlight = ::highlightPhoto, canPlayVideo = { VideoSettings.read(this).enabled }, playVideo = ::requestNextVideo)
         }
-        musicSession = SpotifyMusicSession(this, container)
-        musicSession?.begin()
+        requireNotNull(startupVolume).prepare { result -> onStartupVolumeFinished(result) }
         ImmichSettingsStore.discoveryPreferences(this).registerOnSharedPreferenceChangeListener(sourceListener)
         Log.i(DISCOVERY_TAG, "event=startup appVersion=${BuildConfig.VERSION_NAME} buildCode=${BuildConfig.VERSION_CODE} fallbackCount=${fallbackImages.size}")
         nextRefreshAt = 0L
-        slideshowRunnable.run()
+        serviceScope?.launch(Dispatchers.IO) { VideoPrepClient.cleanStale(this@MyDreamService) }
+        if (launchMode == null) slideshowRunnable.run() else startVideoTest(launchMode)
+    }
+
+    /** Resolves startup playback gate after the bounded volume check; photos may already be running. */
+    private fun onStartupVolumeFinished(result: StartupVolumeResult) {
+        if (!dreamActive || volumeSessionClosed) return
+        startupGate.resolve(result)
+        val notice = startupGate.diagnosticMessage()
+        if (notice != null) {
+            Log.i("ScreenSaverVolume", "PlaybackGate: musicAutostart=false videoAutostart=false diagnostic=$notice")
+            inlineNotice(notice)
+        } else {
+            Log.i("ScreenSaverVolume", "PlaybackGate: musicAutostart=${startupGate.allowsAutomaticAudio()} videoAutostart=${startupGate.allowsAutomaticAudio()} outcome=${result.outcome.name}")
+        }
+        val container = rootContainer ?: return
+        val controller = startupVolume ?: return
+        if (musicSession != null) return
+        musicSession = SpotifyMusicSession(this, container, { addAccount ->
+            // Launch while the dream is visible, then finish so it cannot cover Settings.
+            try {
+                startActivity(android.content.Intent(this,MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("settings_category",7).putExtra("spotify_add_account",addAccount))
+                finish()
+            } catch (_:Exception) { inlineNotice("Open ScreenSaver settings from TV Home.") }
+        }, { interactiveController?.isOpen == true || videoInfoOpen }, controller)
+        if (startupGate.allowsAutomaticAudio()) musicSession?.begin()
+    }
+
+    private fun closeVolumeSession() {
+        if (volumeSessionClosed) return
+        volumeSessionClosed = true
+        val session = musicSession
+        musicSession = null
+        if (session != null) session.end()
+        else {
+            val controller = startupVolume
+            controller?.stopSession()
+            controller?.restore(safe = true)
+        }
     }
 
     override fun onDreamingStopped() {
@@ -477,14 +1601,33 @@ class MyDreamService : DreamService() {
     }
 
     override fun onDestroy() {
-        musicSession?.end()
-        musicSession = null
+        dreamActive = false
+        cancelForcedVideo("dream_exit")
+        stopVideo("dream_exit")
+        closeVolumeSession()
         super.onDestroy()
     }
 
     private fun stopDiscovery() {
-        musicSession?.end()
-        musicSession = null
+        dreamActive = false
+        rootContainer = null
+        cancelForcedVideo("dream_exit")
+        stopVideo("dream_exit")
+        videoPlayback = null
+        handler.removeCallbacks(videoTestAdvance)
+        testListJob?.cancel()
+        testListJob = null
+        videoTestMode = null
+        videoProgressView = null
+        videoJob?.cancel()
+        videoJob = null
+        videoScope = null
+        videoInventory = emptyMap()
+        videoMp4 = emptySet()
+        videoDurationRejected.clear()
+        videoFailures.reset()
+        videoCadence.reset()
+        closeVolumeSession()
         handler.removeCallbacks(autoResume)
         interactiveController?.close()
         interactiveController = null
@@ -514,6 +1657,8 @@ class MyDreamService : DreamService() {
     private fun maybeRefreshRemotePhotos(config: DiscoveryConfig) {
         val scope = serviceScope ?: return
         if (discovery.updateConfig(config)) {
+            stopVideo("source_changed"); videoJob?.cancel(); videoJob=null; videoScope=null; videoInventory=emptyMap(); videoMp4=emptySet(); videoDurationRejected.clear(); videoCadence.reset()
+            VideoRotationDiagnostics.latest = null
             resetSmart()
             refreshJob?.cancel()
             recoveryJob?.cancel()
@@ -665,6 +1810,7 @@ class MyDreamService : DreamService() {
     }
 
     private fun clearDisplayed() {
+        cancelForcedVideo("display_reset"); stopVideo("display_reset"); videoCadence.reset()
         history.clear()
         interactiveController?.close()
         paused = false
@@ -897,12 +2043,13 @@ class MyDreamService : DreamService() {
                     // Give a slow successful load a full display interval.
                     scheduleNextFrame(intervalMs)
                     whenVisible(nextView, frame) {
+                        recordVideoCadence(asset, config)
                         if (smart != null && smartChoice != null && smartSettings != null)
                             recordSmart(config, smart, smartChoice, smartSettings, offline)
                         else recordDisplayed(asset, shuffle, config, offline)
                         if ((!paused || manualAdvance) && shouldUseSideBySide(primaryDrawable)) {
                             val paired = if (smart != null && smartSettings != null)
-                                smart.choose(smartSettings, setOf(asset), if (offline) cachedAssets else null, asset)
+                                smart.choose(smartSettings, visibleAssets + incomingAssets + asset, if (offline) cachedAssets else null, asset,allowNewCycle=false)
                             else null
                             val companion = if (smart != null) paired?.photo?.id
                                 else if (config.smart) null
@@ -977,6 +2124,7 @@ class MyDreamService : DreamService() {
                         targetView.setImageBitmap(combined)
                         frameBackground.show(PictureFrameBackground.createPair(primaryDrawable, drawable, targetView.width, targetView.height), if (paused) 0L else 400L)
                         whenVisible(targetView, frame) {
+                            recordVideoCadence(companion, config)
                             if (smart != null && smartChoice != null && smartSettings != null)
                                 recordSmart(config, smart, smartChoice, smartSettings, offline, primary)
                             else if (!offline && shuffle != null) shuffle.displayed(primary, companion)
@@ -1023,7 +2171,8 @@ class MyDreamService : DreamService() {
         val candidates = if (config.smart) {
             if (primaryLoadingSince != null || smartLoadedGeneration != smartGeneration) return
             val settings = RotationControls.read(this)
-            listOfNotNull(smartRotation?.choose(settings, visibleAssets + incomingAssets)?.photo?.id)
+            listOfNotNull(smartRotation?.choose(settings, visibleAssets + incomingAssets,
+                allowNewCycle=discovery.lastSuccess?.let { System.currentTimeMillis()-it in 0..120*60_000L }==true && discovery.lastFailure==null)?.photo?.id)
         } else if (config.shuffle) shuffleRotation(config)?.upcoming(3).orEmpty()
             else (0 until minOf(3, orderedIds.size)).map { orderedIds[(fixedNextIndex + it) % orderedIds.size] }
         prefetched.keys.retainAll(candidates.toSet())
@@ -1212,9 +2361,19 @@ class MyDreamService : DreamService() {
         val travel = motion.travel(nextView.width.toFloat(), nextView.height.toFloat())
         nextView.translationX = travel.startX
         nextView.translationY = travel.startY
+        val mode = transitionModeForSlide()
+        if (photoDeck.alpha == 0f || displayHandoff.holding) {
+            // The decoded incoming photograph is ready underneath the still before we reveal it.
+            nextView.drawable?.let { frameBackground.show(PictureFrameBackground.create(it),0L) }
+            previousView.alpha = 0f
+            nextView.alpha = 1f
+            photoDeck.alpha = 1f
+            displayHandoff.reveal(mode,transitionDurationMs,paused && !manualAdvance) { finishTransition(intervalMs) }
+            return
+        }
         nextView.drawable?.let { frameBackground.show(PictureFrameBackground.create(it), transitionDurationMs) }
 
-        when (transitionModeForSlide()) {
+        when (mode) {
             SlideshowTransitionMode.CROSSFADE -> {
                 nextView.animate()
                     .alpha(1f)
@@ -1447,6 +2606,7 @@ class MyDreamService : DreamService() {
         smartEnriching = null
         smartRotation = null
         smartFallback = false
+        smartRetryAt = 0L
         smartGeneration++
         smartLoadedGeneration = -1
         smartNextCheck = 0L
@@ -1466,7 +2626,7 @@ class MyDreamService : DreamService() {
             }
         }
         if (smartLoadedGeneration == smartGeneration) return smartRotation
-        if (smartLoading?.isActive == true) return null
+        if (now < smartRetryAt || smartLoading?.isActive == true) return null
         val generation = smartGeneration
         smartLoading = serviceScope?.launch {
             try {
@@ -1474,7 +2634,7 @@ class MyDreamService : DreamService() {
                     SmartPlaybackWriter.flush()
                     SmartStore(applicationContext).use { it.load(key, ids).rotation }
                 }
-                if (ids === orderedIds) {
+                if (ids === orderedIds && generation==smartGeneration) {
                     smartRotation = loaded
                     smartLoadedGeneration = generation
                     smartFallback = false
@@ -1482,10 +2642,11 @@ class MyDreamService : DreamService() {
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
-                smartFallback = true
-                smartLoadedGeneration = generation
+                smartFallback = offline
+                smartRetryAt = SystemClock.elapsedRealtime()+30_000L
+                smartLoadedGeneration = -1
                 smartRotation = null
-                PlaybackDiagnostics.error(key, "Smart history unavailable; playing fixed order")
+                PlaybackDiagnostics.error(key, "Smart history unavailable; retaining visible photo and retrying history")
             }
         }
         return null

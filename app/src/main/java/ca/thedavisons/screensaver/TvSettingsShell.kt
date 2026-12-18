@@ -20,7 +20,7 @@ import android.widget.TextView
 
 /** Presentation only. Categories retain their views and do not save preferences. */
 internal class TvSettingsShell(context: Context, private val changed: (Int) -> Unit) : LinearLayout(context) {
-    private val names = listOf("Overview", "Photo source", "Smart Rotation", "Playback", "Immich connection", "Remote & email", "Diagnostics", "Background Music")
+    private val names = listOf("Overview", "Photo source", "Smart Rotation", "Playback", "Immich connection", "Remote & email", "Diagnostics", "Background Music", "Video playback", "System overview & health", "Help & visual guide")
     private val header = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     private val nav = mutableListOf<Button>()
     private val pages = linkedMapOf<Int, ScrollView>()
@@ -36,6 +36,11 @@ internal class TvSettingsShell(context: Context, private val changed: (Int) -> U
     private var handledBack = false
     private var rebuilding = false
     private var startButton: Button? = null
+    private var openPanel: View? = null
+    private var returnFocus: View? = null
+    private var dismissPanel: (() -> Unit)? = null
+    private val pageBack = mutableMapOf<Int, (View?) -> Boolean>()
+    private var notice: TextView? = null
     private fun dp(n: Int) = (n * resources.displayMetrics.density + .5f).toInt()
 
     init {
@@ -43,7 +48,7 @@ internal class TvSettingsShell(context: Context, private val changed: (Int) -> U
         setBackgroundColor(backgroundColor)
         setPadding(dp(24), dp(14), dp(24), dp(12))
         header.addView(label("ScreenSaver", 26f, primary, true), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(label("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})  ·  SPRINT_008_BUILD_002", 13f, muted))
+        header.addView(label("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})  ·  SPRINT_010_BUILD_001", 13f, muted))
         addView(header)
         val divider = View(context).apply { setBackgroundColor(Color.rgb(52,67,84)) }
         addView(divider, LayoutParams(LayoutParams.MATCH_PARENT,dp(1)).apply { topMargin=dp(9); bottomMargin=dp(9) })
@@ -52,7 +57,7 @@ internal class TvSettingsShell(context: Context, private val changed: (Int) -> U
         names.forEachIndexed { index, name ->
             val b = Button(context).apply {
                 id = View.generateViewId()
-                text = "0${index+1}   $name"
+                text = "${(index + 1).toString().padStart(2, '0')}   $name"
                 contentDescription = name
                 setOnClickListener { select(index, true) }
                 setOnFocusChangeListener { _, focused -> if (focused && ready && !rebuilding) select(index, false) }
@@ -94,6 +99,7 @@ internal class TvSettingsShell(context: Context, private val changed: (Int) -> U
         pages[category]?.post { if(current==category) pages[category]?.scrollTo(0,position) }
     }
     fun selectedCategory()=current
+    fun onPageBack(index: Int, handle: (View?) -> Boolean) { pageBack[index] = handle }
     fun scrollPosition()=pages[current]?.scrollY ?: 0
     fun restoreCategory(index:Int, scroll:Int=0) {
         select(index,false); pages[current]?.post { pages[current]?.scrollTo(0,scroll) }
@@ -129,6 +135,40 @@ internal class TvSettingsShell(context: Context, private val changed: (Int) -> U
         parent.addView(card,LayoutParams(if(horizontal) 0 else LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT,if(horizontal) 1f else 0f).apply { bottomMargin=dp(6); if(horizontal) marginEnd=dp(6) })
         return value
     }
+    fun setInlineAction(view: View) { footer.addView(view) }
+
+    fun inlineNotice(text: String) {
+        val target = notice ?: note(footer, "").also { notice = it }
+        target.visibility = VISIBLE
+        target.text = text
+        target.postDelayed({ if (target.text == text) target.visibility = GONE },4500L)
+    }
+
+    fun openInlinePanel(panel: LinearLayout, dismiss: () -> Unit) {
+        val opener = findFocus()
+        dismissPanel?.invoke()
+        val content = pages[current]?.getChildAt(0) as? LinearLayout ?: return
+        var anchor = opener
+        while (anchor?.parent is View && anchor.parent !== content) anchor = anchor.parent as View
+        val at = if (anchor == null) -1 else content.indexOfChild(anchor)
+        content.addView(panel, if (at < 0) 2.coerceAtMost(content.childCount) else at+1)
+        openPanel = panel
+        returnFocus = opener
+        dismissPanel = dismiss
+        val focusable = ArrayList<View>()
+        panel.addFocusables(focusable,View.FOCUS_FORWARD)
+        focusable.firstOrNull()?.requestFocus()
+    }
+
+    fun closeInlinePanel(panel: LinearLayout) {
+        if (openPanel !== panel) return
+        dismissPanel = null
+        openPanel = null
+        (panel.parent as? ViewGroup)?.removeView(panel)
+        returnFocus?.requestFocus()
+        returnFocus = null
+    }
+
     fun setStatus(text: TextView) {
         style(text)
         text.maxLines=2
@@ -145,6 +185,7 @@ internal class TvSettingsShell(context: Context, private val changed: (Int) -> U
     fun select(index: Int, enter: Boolean) {
         if (!pages.containsKey(index)) return
         val different=current!=index
+        if (different) dismissPanel?.invoke()
         current=index
         startButton?.nextFocusDownId=nav[index].id
         pages.forEach { (i,view) -> view.visibility=if(i==index) VISIBLE else GONE }
@@ -163,7 +204,16 @@ internal class TvSettingsShell(context: Context, private val changed: (Int) -> U
             handledBack=false; return true
         }
         if(event.action==KeyEvent.ACTION_DOWN) {
+            if (event.keyCode == KeyEvent.KEYCODE_BACK && dismissPanel != null) {
+                dismissPanel?.invoke()
+                handledBack = true
+                return true
+            }
             val focused=findFocus()
+            if (event.keyCode == KeyEvent.KEYCODE_BACK && pageBack[current]?.invoke(focused) == true) {
+                handledBack = true
+                return true
+            }
             if(nav.any { it === focused } && event.keyCode==KeyEvent.KEYCODE_DPAD_RIGHT) {
                 firstControl()?.requestFocus(); return true
             }
@@ -193,6 +243,7 @@ internal class TvSettingsShell(context: Context, private val changed: (Int) -> U
         addState(intArrayOf(),shape(panelColor))
     }
     fun style(view: View) {
+        if (view.tag == "tv-custom-style") return
         when(view) {
             is CheckBox -> {
                 view.setTextColor(primary); view.textSize=16f

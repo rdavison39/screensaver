@@ -110,3 +110,20 @@ for the complete release record.
 - APK: ScreenSaver_2.4.3_BUILD_001C.apk
 - Size: 21123101 bytes
 - SHA-256: 3D3D8B29842D08D4D36A7278DFD09369286D1FD564C5E3FA5503082B87DE6D8A
+
+## R6-R10 (51) current installation and diagnostics
+
+The installed package is `ca.thedavisons.screensaver`, versionCode 51 / `2.10.1-r6-r10`. The reviewed replacement APK is `working_files/candidates/R6_R10_CANDIDATE-20261217-234242-288/app-debug.apk`, SHA-256 `622DC6AE05722A79A962BE87CE70DA72114D5D4EC0965064808E01288C70F113`. The 2026-12-18 owner-authorized in-place install succeeded with compatible signing and preserved all 571 application data files. Use the [release record](../testing/R6_R10_51_RELEASE.md) and local `working_files/reports/R6_R10_INSTALL_20261218/INSTALL_REPORT.md` for the exact evidence and remaining acceptance items. Earlier build-20 instructions above are historical; verify the intended APK, version, signer and approved device before any future install. No installation is authorized by this documentation alone.
+
+For routine read-only diagnostics, inspect ScreenSaver settings and export its sanitized diagnostics, or use the local read-only monitor `working_files/reports/R6_R10_INSTALL_20261218/Monitor-R6R10VideoRecovery.ps1`. Its saved log records cycle, seen, deferred and quarantine counts and video stage events. The normal screensaver must run naturally for automatic-rotation evidence; the Settings continuous test bypasses automatic rotation. Do not reset history or change settings merely to reproduce the cycle tail. Check the actual package identity and service health before interpreting a photo-only period. Keep secrets and full private preference files out of shared logs.
+
+Standalone PowerShell command to open the ScreenSaver settings screen on the approved TV (read-only navigation; opening settings may end the current dream session):
+
+```powershell
+Clear-Host
+$adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
+& $adb -s '192.168.0.38:5555' shell am start -n ca.thedavisons.screensaver/.MainActivity
+if ($LASTEXITCODE -ne 0) { throw 'ScreenSaver settings did not open.' }
+```
+
+The VideoPrep service is separately managed on the Raspberry Pi and requires its own approved deployment and private configuration. This runbook does not authorize Pi or TV changes. The retained version-50 APK remains the recovery source; Android downgrade and data compatibility must be assessed and explicitly approved before use.

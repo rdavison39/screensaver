@@ -1,0 +1,22 @@
+services:
+  video-prep:
+    image: screensaver-video-prep:2.10.0-dev1-r6-r7
+    build: .
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      SSVP_IMMICH_ORIGIN: ${SSVP_IMMICH_ORIGIN:?Set the authorized Immich origin}
+      SSVP_TOKEN_FILE: /run/secrets/video_prep_token
+    ports:
+      - "${SSVP_HOST_BIND:-127.0.0.1}:${SSVP_HOST_PORT:-8787}:8787"
+    tmpfs: [/tmp]
+    volumes: [video-prep-data:/data]
+    secrets: [video_prep_token]
+secrets:
+  video_prep_token:
+    file: ${SSVP_TOKEN_PATH:?Set the path to the protected token file}
+volumes:
+  video-prep-data:

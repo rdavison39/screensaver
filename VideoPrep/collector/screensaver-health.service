@@ -1,0 +1,18 @@
+[Unit]
+Description=ScreenSaver read-only host health snapshot
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=screensaver-health
+StateDirectoryMode=0755
+EnvironmentFile=-/etc/screensaver-health.conf
+ExecStart=/usr/bin/python3 /opt/screensaver-health/collector.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+TimeoutStartSec=12

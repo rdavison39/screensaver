@@ -26,3 +26,6 @@ local.properties
 /PhotoMailer/config.json
 /PhotoMailer/*.key
 /PhotoMailer/*.crt
+
+# Development working files (Development Rules V6.1)
+working_files/

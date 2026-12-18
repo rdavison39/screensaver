@@ -4,14 +4,14 @@ internal data class SpotifyPlaylist(val id: String, val name: String) {
     val uri get() = "spotify:playlist:$id"
 }
 internal data class SpotifyDevice(val id: String, val name: String, val restricted: Boolean, val type: String = "", val active: Boolean = false)
-internal data class SpotifyPlayback(val deviceId: String, val contextUri: String, val playing: Boolean, val track: String, val artist: String, val repeatState: String = "")
+internal data class SpotifyPlayback(val deviceId: String, val contextUri: String, val playing: Boolean, val track: String, val artist: String, val repeatState: String = "", val shuffleState: Boolean? = null)
 internal data class SpotifyAccount(val id: String, val name: String)
 internal object SpotifyRules {
     fun eligible(d: SpotifyDevice) = d.id.isNotBlank() && d.id != "null" && !d.restricted
     fun targetError(devices: List<SpotifyDevice>, name: String): String {
         val matches=devices.filter { it.name == name }
         return when {
-            matches.isEmpty() -> "TV '$name' not found for this Spotify account. Refresh devices in Settings."
+            matches.isEmpty() -> "TV '$name' not found for this Spotify account. Open Spotify on the TV and sign in to the selected account, then refresh devices. Your playlist is retained."
             matches.none(::eligible) -> "Spotify found '$name' but does not expose a controllable device."
             matches.count(::eligible)>1 -> "Multiple controllable devices named '$name'. Select a uniquely named TV in Settings."
             else -> "TV available"

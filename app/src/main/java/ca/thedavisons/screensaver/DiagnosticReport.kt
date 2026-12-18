@@ -57,7 +57,10 @@ internal object DiagnosticReport {
             appendLine("Offline repeat: ${if (state.repeating) "Yes" else "No"}")
             if (config.smart && scope.isNotEmpty()) {
                 SmartPlaybackWriter.flush()
-                appendLine(SmartStore(context).use { it.diagnostics(scope, eligible) })
+                SmartStore(context).use { store ->
+                    appendLine(store.diagnostics(scope, eligible))
+                    store.cycleDetails(scope,eligible).forEach { (label,value) -> appendLine("$label: $value") }
+                }
             } else if (shuffle != null && displayed != null) {
                 appendLine("Shuffle cycle: ${shuffle.cycle}")
                 appendLine("Shuffle displayed: $displayed of ${eligible.size}")

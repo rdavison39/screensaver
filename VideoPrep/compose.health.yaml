@@ -1,0 +1,6 @@
+services:
+  video-prep:
+    environment:
+      SSVP_STATUS_FILE: /host-health/health.json
+    volumes:
+      - "${SSVP_STATUS_DIR:?Set the collector output directory}:/host-health:ro"

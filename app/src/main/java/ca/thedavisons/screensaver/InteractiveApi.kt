@@ -126,6 +126,15 @@ internal class PhotoMailer(private val settings: MailSettings) {
         val a = call("/recipients").getJSONArray("recipients")
         return (0 until a.length()).map { a.getJSONObject(it).let { r -> MailRecipient(r.getString("id"), r.getString("name")) } }
     }
+    suspend fun reminderRecipients(accountId:String):Set<String> {
+        val a=call("/spotify/reminders").getJSONArray("accounts")
+        for(i in 0 until a.length()) { val row=a.getJSONObject(i); if(row.optString("accountId")==accountId && row.optBoolean("enabled")) {
+            val ids=row.getJSONArray("recipients"); return (0 until ids.length()).map { ids.getString(it) }.toSet()
+        } }
+        return emptySet()
+    }
+    suspend fun saveReminder(account:SpotifyAccount,date:String,ids:List<String>) = call("/spotify/reminders",JSONObject().put("accountId",account.id).put("name",account.name).put("authorizedDate",date).put("enabled",ids.isNotEmpty()).put("recipients",JSONArray(ids)))
+    suspend fun testReminder(accountId:String) = call("/spotify/reminders/test",JSONObject().put("accountId",accountId).put("requestId",java.util.UUID.randomUUID().toString()))
     suspend fun send(ids: List<String>, recipients: Set<String>, requestId: String): String = call("/send", photoMailPayload(ids, recipients, requestId)).getString("message")
     suspend fun test(): String = call("/test", JSONObject().put("requestId", java.util.UUID.randomUUID().toString())).getString("message")
 }

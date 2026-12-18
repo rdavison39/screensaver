@@ -14,7 +14,8 @@ internal class InteractiveController(
     private val context: Context, private val overlay: InteractiveOverlay, private val scope: CoroutineScope,
     private val assets: () -> List<String>, private val pause: () -> Unit,
     private val toggle: () -> Unit, private val previous: () -> Unit, private val next: () -> Unit,
-    private val touch: () -> Unit, private val canOpen: () -> Boolean, private val highlight: (Int?) -> Unit
+    private val touch: () -> Unit, private val canOpen: () -> Boolean, private val highlight: (Int?) -> Unit,
+    private val canPlayVideo: () -> Boolean = { false }, private val playVideo: () -> Unit = {}
 ) {
     private enum class Mode { NONE, INFO, DETAILS, RECIPIENTS, CONFIRM, SENDING, RESULT }
     private var mode = Mode.NONE
@@ -89,6 +90,7 @@ internal class InteractiveController(
         if (ids.isNotEmpty() && InteractiveSettings.mail(context) != null) {
             add("Email selected photo"); if (ids.size == 2) add("Email both photos")
         }
+        if (canPlayVideo()) add("Play next video")
         add("More photo details"); add("Close information")
     }
     private fun choices(): List<String> = when (mode) {
@@ -132,6 +134,7 @@ internal class InteractiveController(
         when (mode) {
             Mode.INFO -> when (action) {
                 "Close information" -> close()
+                "Play next video" -> { close(); playVideo() }
                 "More photo details" -> { mode = Mode.DETAILS; focus = 0; render() }
                 "Email selected photo", "Email both photos" -> openRecipients(if (action == "Email both photos") ids else listOfNotNull(ids.getOrNull(selectedPhoto)))
             }

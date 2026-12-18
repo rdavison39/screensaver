@@ -26,6 +26,15 @@ internal class SmartStore(context: Context, name: String = "smart_rotation.db") 
         db.execSQL("CREATE TABLE exposure (scope TEXT, asset TEXT, slot INTEGER NOT NULL, PRIMARY KEY(scope,asset))")
         db.execSQL("CREATE TABLE recent (scope TEXT, slot INTEGER, asset TEXT NOT NULL, PRIMARY KEY(scope,slot))")
         db.execSQL("CREATE TABLE metrics (scope TEXT PRIMARY KEY, total INTEGER DEFAULT 0, repeated INTEGER DEFAULT 0, pairs INTEGER DEFAULT 0, diverse INTEGER DEFAULT 0, shortDup INTEGER DEFAULT 0, longDup INTEGER DEFAULT 0, cooldown INTEGER DEFAULT 0, frequency INTEGER DEFAULT 0, offline INTEGER DEFAULT 0)")
+        createCycleTable(db)
+    }
+    private fun createCycleTable(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS smart_cycle (scope TEXT PRIMARY KEY, number INTEGER NOT NULL, start INTEGER NOT NULL, offline_repeats INTEGER NOT NULL DEFAULT 0, premature_repeats INTEGER NOT NULL DEFAULT 0)")
+    }
+    // Additive table, intentionally retaining schema version 1 for safe R4 rollback.
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        if(!db.isReadOnly) createCycleTable(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 
@@ -93,7 +102,11 @@ internal class SmartStore(context: Context, name: String = "smart_rotation.db") 
         val sequence=readableDatabase.rawQuery("SELECT total FROM metrics WHERE scope=?",arrayOf(scope)).use {
             if(it.moveToFirst()) it.getLong(0) else 0L
         }
-        return SmartState(SmartRotation(photos,last,recent,sequence,scope.hashCode()),
+        val cycle=readableDatabase.rawQuery("SELECT number,start FROM smart_cycle WHERE scope=?",arrayOf(scope)).use { c ->
+            if(c.moveToFirst()) c.getInt(0) to c.getLong(1) else 1 to 0L
+        }
+        // Legacy exposure rows have successful-display slots; start at zero without deleting them.
+        return SmartState(SmartRotation(photos,last,recent,maxOf(sequence,last.values.maxOrNull() ?: 0L,recent.lastOrNull()?.first ?: 0L),scope.hashCode(),cycle.first,cycle.second),
             photos.map { it.event }.toSet().size,photos.map { it.event to it.child }.toSet().size)
     }
 
@@ -101,6 +114,10 @@ internal class SmartStore(context: Context, name: String = "smart_rotation.db") 
         val db=writableDatabase
         db.beginTransaction()
         try {
+            val previous=db.rawQuery("SELECT total FROM metrics WHERE scope=?",arrayOf(scope)).use { c ->
+                if(c.moveToFirst()) c.getLong(0) else 0L
+            }
+            if(result.sequence<=previous) throw android.database.SQLException("Stale Smart Rotation display sequence")
             val repeated=db.rawQuery("SELECT 1 FROM exposure WHERE scope=? AND asset=?",arrayOf(scope,asset)).use { it.moveToFirst() }
             db.execSQL("INSERT OR REPLACE INTO exposure VALUES (?,?,?)",arrayOf<Any>(scope,asset,result.sequence))
             db.execSQL("INSERT INTO recent VALUES (?,?,?)",arrayOf<Any>(scope,result.sequence,asset))
@@ -110,8 +127,24 @@ internal class SmartStore(context: Context, name: String = "smart_rotation.db") 
                 arrayOf<Any>(result.sequence,repeated.bit(),(result.paired!=null).bit(),(result.paired==true).bit(),
                     ((result.duplicateGap ?: Long.MAX_VALUE)<=8).bit(),((result.duplicateGap ?: Long.MAX_VALUE)<=window).bit(),
                     result.eventOverride.bit(),result.frequencyOverride.bit(),result.offline.bit(),scope))
+            db.execSQL("INSERT OR IGNORE INTO smart_cycle(scope,number,start) VALUES (?,?,?)",arrayOf<Any>(scope,result.cycle,result.cycleStart))
+            db.execSQL("UPDATE smart_cycle SET number=?,start=?,offline_repeats=offline_repeats+?,premature_repeats=premature_repeats+? WHERE scope=?",arrayOf<Any>(result.cycle,result.cycleStart,result.offlineRepeat.bit(),result.prematureRepeat.bit(),scope))
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
+    }
+
+    fun cycleDetails(scope: String, ids: Set<String>): Map<String,String> {
+        if(ids.isEmpty()) return mapOf("Photo rotation" to "Unknown · inventory unavailable")
+        val cycle=readableDatabase.rawQuery("SELECT number,start,offline_repeats,premature_repeats FROM smart_cycle WHERE scope=?",arrayOf(scope)).use { c ->
+            if(c.moveToFirst()) longArrayOf(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3)) else longArrayOf(1,0,0,0)
+        }
+        val seen=readableDatabase.rawQuery("SELECT asset FROM exposure WHERE scope=? AND slot>?",arrayOf(scope,cycle[1].toString())).use { c ->
+            var count=0; while(c.moveToNext()) if(c.getString(0) in ids) count++; count
+        }
+        return PhotoCycleProgress(ids.size,seen,cycle[0].toInt()).detail() + mapOf(
+            "Automatic premature repeats since R5" to cycle[3].toString(),
+            "Offline repeat presentations since R5" to cycle[2].toString(),
+            "Photo accounting" to "Cycle 1 inherits successful Smart Rotation exposure; earlier repeats remain in legacy diagnostics.")
     }
 
     fun diagnostics(scope: String, ids: Set<String>): String {

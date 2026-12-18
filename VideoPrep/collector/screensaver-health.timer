@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the ScreenSaver host snapshot
+
+[Timer]
+OnBootSec=20s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

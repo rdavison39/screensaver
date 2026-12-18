@@ -1,0 +1,30 @@
+# R6-R1 acceptance and R6-R2 verification plan
+Owner concluded R6-R1 testing: "i've finished testing - rest of the app looks good". Functional acceptance with health/reporting exceptions, not final release. Prior conversation summary marked photo slideshow, video fades and old-photo flash correction, playback/cadence, music/controls and guide accepted. Treat as general owner acceptance, not individually timed/recorded test results. New defects DEF-013–017 open. No separate confirmation of VPN loss/recovery, full 30-minute run, Florida, each media fixture/orientation/animation, actual media-readability or cold/warm timing; retain all remaining R6 acceptance criteria and previous known skip. See baseline/R6_ACCEPTANCE_PLAN.md and R6_TRACEABILITY.md (historical, superseded VPN trust and deployment gates). Reuse unchanged manual acceptance for intermediate revision; final cumulative acceptance remains separate. Actual installation summary is reported by owner/Codex, not independently queried here.
+
+| R2 test | Coverage and pass criteria |
+|---|---|
+| R2-A01 | Verify live/local baseline identity and exact source/rollback evidence. Preserve R1 and prior recovery; no repeated installation. |
+| R2-A02 | Spotify overlay reproducer: working music/next track no blanket unavailable; independent auth/device/playback/reachability/control results, genuine failures, timeout, stale and out-of-order callbacks, account change; no secret output. |
+| R2-A03 | NAS mount parsing effective CIFS vs autofs ordering, wrong/missing source, escaped paths, multiple mounts, permission/readability/no sentinel; compare real read-only host evidence if permitted. |
+| R2-A04 | Collector and authenticated health mapping: freshness, partial/missing data, fixed services/containers, bounded failure, correct dependency impact, no invented readings, no insecure or privileged expansion. |
+| R2-A05 | UI native TV at 1080p: reference comparison, actual map topology, healthy/degraded/offline/unknown/not monitored/stale/loading, all boxes selectable, focus highlight, OK inline details, independently scrollable panel, Back, Refresh retains focus/selection, cancel and repeated refresh. No modal, no demo values. Check 4K readability in later authorized Sony acceptance. |
+| R2-A06 | Complete Android automated regression (148 prior passes, 1 known optional skip), new tests for changed behavior, existing VPN safety and transitions; host Python tests and synthetic fixtures as affected, legacy Docker compatibility and nonroot isolated runtime. Document actual counts, commands and outcomes. No disruptive prod tests. |
+| R2-A07 | One signed candidate version 2.10.0-dev1-r6-r2 (43), exact hash/signer, archived source/rollback, reproducible Android/server/collector deployment instructions, traceability and visual evidence. |
+| R2-A08 | After separate installation approval: confirm real health refresh and Spotify overlay while playback/skip work; storage accurate with reason, all boxes and scroll/Back remote behavior, actual configured values, no regression of photos/music/videos/fades/guide. Owner acceptance required. |
+| R2-A09 | Carry forward pending VPN fail-closed/reconnect, extended playback, format/orientation and other unverified R6 checks; use safe synthetic negative tests and approved TV-only interruption windows. Florida deferred to location-specific testing. |
+
+Use the existing authorized source environment and isolated tests. No production deploy/reboot/stop or destructive failure injection in development; do not interrupt live services. Record blocked tests and continue independent work. Final acceptance after owner-approved installation only.
+
+## Candidate verification
+
+| Test | Actual result and remaining acceptance |
+|---|---|
+| R2-A01 | Verified the R6 exact-source archive, the seven R1 candidate postimages, separately archived R1 records, R1 APK and signer, unchanged Git index, and six private Pi recovery entries. Read-only checks verified the running R1 APK and active R6 server and collector. The installed baseline was preserved. |
+| R2-A02 | New Android tests passed for distinct command and observation results, timeout and HTTP states, stale evidence, obsolete requests, and account changes. The precise cause of the earlier owner's network exception was unavailable. Confirm on Sony with the accepted music and remote controls. |
+| R2-A03 | Host tests passed for stacked mounts, automount order, path escapes, wrong identity/type, absent data, and missing/unreadable sample. A read-only production host query resolved the actual effective CIFS mount. Actual optional media readability was deferred. |
+| R2-A04 | Host and Android health state regressions passed. Isolated ARM64 authenticated status delivered bounded observed host data. Individual Immich container probes remain intentionally Not monitored under the current authorized service boundary. |
+| R2-A05 | Reference browser interaction passed. See the final 1080p native captures and comparison record for exact measured states, focus and remaining tests. Sony 4K and live faults remain pending. |
+| R2-A06 | Focused Android checkpoint passed all 20 cases. Full Android regression passed 152 of 153 across 29 suites. The unchanged optional private replay case skipped. All 13 host tests and 15 archived FFmpeg fixture expectations passed. Legacy Docker ARM64 isolated nonroot readiness/auth, the fixture inventory, V04 conversion, media fetch/release and host status passed. Other CPU architectures were deferred. |
+| R2-A07 | APK version and the unchanged R1 signer verified. Portable source, isolated image receipt and recovery instructions archived. The Windows PowerShell 5.1 read-only verifier checked the actual 42/R6 production pair, client signature format and Pi Compose paths. Four state transitions and unknown-version rejection also checked with fixtures. |
+| R2-A08 | Pending separate Sony installation and manual acceptance. |
+| R2-A09 | VPN fail-closed/reconnect, the outstanding fixture/orientation results, extended physical playback, Florida and live Immich API performance remain pending. |

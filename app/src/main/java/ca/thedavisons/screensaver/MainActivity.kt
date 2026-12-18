@@ -6,9 +6,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.os.SystemClock
-import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import java.io.File
 import ca.thedavisons.screensaver.immich.PhotoSource
 import android.content.SharedPreferences
@@ -46,6 +44,9 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
     private lateinit var settingsShell: TvSettingsShell
+    private var refreshHealthRendering: (() -> Unit)? = null
+    private lateinit var launchHelp: LinearLayout
+    private var cancelDreamSetup: (() -> Unit)? = null
     private lateinit var musicSettings: SpotifyMusicSettings
     private var initialCategory=0
     private var initialScroll=0
@@ -71,12 +72,13 @@ class MainActivity : AppCompatActivity() {
                     output.use { stream -> report.inputStream().use { it.copyTo(stream) } }
                 }.isSuccess
             }
-            Toast.makeText(this@MainActivity, if (saved) "Diagnostics exported." else "Unable to export diagnostics.",
-                Toast.LENGTH_LONG).show()
+            inlineNotice(if (saved) "Diagnostics exported." else "Unable to export diagnostics.")
         }
     }
+    private var refreshVideoSettings: ((Boolean) -> Unit)? = null
     private var previewSource: DiscoveryConfig? = null
     private val previewSourceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (ImmichSettingsStore.isDiscoverySourceKey(key)) { videoTestRequest.clear(); refreshVideoSettings?.invoke(true) }
         if (ImmichSettingsStore.isDiscoverySourceKey(key) &&
             previewSource?.sameSource(ImmichSettingsStore.discoveryConfig(this)) == false
         ) {
@@ -115,10 +117,14 @@ class MainActivity : AppCompatActivity() {
         setTheme(androidx.appcompat.R.style.Theme_AppCompat_NoActionBar)
         super.onCreate(savedInstanceState)
 
-        initialCategory=savedInstanceState?.getInt("settings_category") ?: 0
+        initialCategory=savedInstanceState?.getInt("settings_category") ?: intent.getIntExtra("settings_category",0).coerceIn(0,10)
         initialScroll=savedInstanceState?.getInt("settings_scroll") ?: 0
         setContentView(createContentView())
         refreshStatus()
+        if(intent.getBooleanExtra("spotify_add_account",false) && savedInstanceState==null) {
+            intent.removeExtra("spotify_add_account")
+            window.decorView.post { if(!isDestroyed) musicSettings.beginPhoneFromOverlay() }
+        }
         ImmichSettingsStore.discoveryPreferences(this).registerOnSharedPreferenceChangeListener(previewSourceListener)
         Log.i(DISCOVERY_TAG, "event=startup component=setup appVersion=${BuildConfig.VERSION_NAME} buildCode=${BuildConfig.VERSION_CODE}")
     }
@@ -127,7 +133,7 @@ class MainActivity : AppCompatActivity() {
         if(::settingsShell.isInitialized) { outState.putInt("settings_category",settingsShell.selectedCategory()); outState.putInt("settings_scroll",settingsShell.scrollPosition()) }
         super.onSaveInstanceState(outState)
     }
-    private fun launchScreenSaver() {
+    private fun launchScreenSaver(onCancel: () -> Unit = {}) {
         // Android's system activity starts the configured DreamService. Never simulate it or change system settings.
         val configured=runCatching { android.provider.Settings.Secure.getString(contentResolver,"screensaver_components") }.getOrNull()
         val ours=android.content.ComponentName(this,MyDreamService::class.java)
@@ -138,12 +144,12 @@ class MainActivity : AppCompatActivity() {
                 return
             } catch (_: Exception) { /* Sony may not expose this activity. */ }
         }
-        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Start ScreenSaver")
-            .setMessage("The TV did not expose a verified direct launch for this screensaver. Open Android's screensaver settings, select ScreenSaver if needed, and choose Start now. Your saved settings are unchanged.")
-            .setNegativeButton("Cancel",null).setPositiveButton("Open TV settings") { _,_ ->
-                try { startActivity(android.content.Intent(android.provider.Settings.ACTION_DREAM_SETTINGS)) }
-                catch (_: Exception) { Toast.makeText(this,"Open the TV's screensaver settings using the Sony remote.",Toast.LENGTH_LONG).show() }
-            }.show()
+        cancelDreamSetup = onCancel
+        launchHelp.visibility = View.VISIBLE
+        launchHelp.getChildAt(1)?.requestFocus()
+    }
+    private fun inlineNotice(message: String) {
+        if (::settingsShell.isInitialized) settingsShell.inlineNotice(message)
     }
     override fun onDestroy() {
         ImmichSettingsStore.discoveryPreferences(this).unregisterOnSharedPreferenceChangeListener(previewSourceListener)
@@ -155,6 +161,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         updateDiagnostics()
         updateOverview()
+        refreshVideoSettings?.invoke(true)
         if (isTvDevice && currentFocus == null) settingsShell.focusCategory()
     }
 
@@ -176,6 +183,8 @@ class MainActivity : AppCompatActivity() {
             if (::overviewRotation.isInitialized) updateOverview()
             if (index == 6 && ::diagnosticsText.isInitialized) updateDiagnostics()
             if (index == 7 && ::musicSettings.isInitialized) musicSettings.onSelected()
+            if (index == 8) refreshVideoSettings?.invoke(false)
+            if (index == 9) refreshHealthRendering?.invoke()
         }
         val overview = settingsShell.page(0, "Your photo collection and current viewing configuration.")
         val content = settingsShell.page(1, "Choose which photographs are eligible for playback.")
@@ -185,6 +194,37 @@ class MainActivity : AppCompatActivity() {
         val interactive = settingsShell.page(5, "Remote control and photo sharing.")
         val diagnostics = settingsShell.page(6, "Actual inventory, playback and cache statistics.")
         val music = settingsShell.page(7, "Optional Spotify music while your photographs are displayed.")
+        val video = settingsShell.page(8, "Short animated video clips alongside your photographs.")
+        refreshVideoSettings = createVideoSettings(this, settingsShell, video, lifecycleScope) { launchScreenSaver { videoTestRequest.clear() } }
+        val health = settingsShell.page(9, "Check the separate paths for photos, video preparation, storage and music.")
+        val guide = settingsShell.page(10, "Architecture, media flow and troubleshooting. Available offline.")
+        refreshHealthRendering = createSystemHealth(this, settingsShell, health, guide, lifecycleScope)
+        launchHelp = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            val explanation = settingsShell.note(this, "Open Android's screensaver settings, select ScreenSaver if needed, then choose Start now.")
+            addView(Button(this@MainActivity).apply {
+                text = "Open TV screensaver settings"
+                setOnClickListener {
+                    try {
+                        startActivity(android.content.Intent(android.provider.Settings.ACTION_DREAM_SETTINGS))
+                        launchHelp.visibility = View.GONE
+                    } catch (_: Exception) {
+                        explanation.text = "Open screensaver settings through Android TV Settings using the remote."
+                    }
+                }
+            })
+            addView(Button(this@MainActivity).apply {
+                text = "Cancel screensaver launch"
+                setOnClickListener {
+                    cancelDreamSetup?.invoke()
+                    cancelDreamSetup = null
+                    launchHelp.visibility = View.GONE
+                    settingsShell.focusCategory()
+                }
+            })
+        }
+        settingsShell.setInlineAction(launchHelp)
         val overviewCards = settingsShell.metricRow(overview)
         overviewInventory = settingsShell.metric(overviewCards, "Eligible photographs")
         overviewRotation = settingsShell.metric(overviewCards, "Rotation")
@@ -383,7 +423,7 @@ class MainActivity : AppCompatActivity() {
         val clearButton = Button(this).apply {
             text = "Clear Immich Setup"
             setOnClickListener {
-                AlertDialog.Builder(this@MainActivity).setTitle("Clear Immich setup?")
+                InlineSettingsPanel.Builder(this@MainActivity).setTitle("Clear Immich setup?")
                     .setMessage("Remove saved connection credentials and album selection and reset transitions. Your photographs in Immich are not deleted.")
                     .setNegativeButton("Cancel", null).setPositiveButton("Clear") { _, _ ->
                 previewJob?.cancel()
@@ -429,7 +469,7 @@ class MainActivity : AppCompatActivity() {
             text = "Photo source: ${ImmichSettingsStore.loadSlideshowSettings(this@MainActivity).source.label}"
             setOnClickListener {
                 val modes = PhotoSource.values()
-                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("Photo source")
+                InlineSettingsPanel.Builder(this@MainActivity).setTitle("Photo source")
                     .setItems(modes.map { it.label }.toTypedArray()) { _, index ->
                         val settings = ImmichSettingsStore.loadSlideshowSettings(this@MainActivity)
                         ImmichSettingsStore.saveSlideshowSettings(this@MainActivity, settings.copy(source = modes[index]))
@@ -445,7 +485,7 @@ class MainActivity : AppCompatActivity() {
             text = "Refresh interval: ${ImmichSettingsStore.loadSlideshowSettings(this@MainActivity).refreshMinutes} minutes"
             setOnClickListener {
                 val intervals = listOf(5,30,60,120)
-                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("Refresh interval")
+                InlineSettingsPanel.Builder(this@MainActivity).setTitle("Refresh interval")
                     .setItems(intervals.map { "$it minutes" }.toTypedArray()) { _, index ->
                         val settings = ImmichSettingsStore.loadSlideshowSettings(this@MainActivity)
                         ImmichSettingsStore.saveSlideshowSettings(this@MainActivity, settings.copy(refreshMinutes = intervals[index]))
@@ -535,23 +575,23 @@ class MainActivity : AppCompatActivity() {
             text = "Save email service settings"
             setOnClickListener {
                 val value = MailSettings(url.text.toString().trim(), pin.text.toString().trim(), token.text.toString().trim())
-                if (value.valid()) { InteractiveSettings.saveMail(this@MainActivity, value); Toast.makeText(this@MainActivity, "Email settings saved", Toast.LENGTH_SHORT).show() }
-                else Toast.makeText(this@MainActivity, "Enter HTTPS URL, certificate fingerprint and token", Toast.LENGTH_LONG).show()
+                if (value.valid()) { InteractiveSettings.saveMail(this@MainActivity, value); inlineNotice("Email settings saved") }
+                else inlineNotice("Enter HTTPS URL, certificate fingerprint and token")
             }
         })
         content.addView(Button(this).apply {
             text = "Test email to configured test recipient"
             setOnClickListener {
                 val value = InteractiveSettings.mail(this@MainActivity)
-                if (value == null) Toast.makeText(this@MainActivity, "Save email settings first", Toast.LENGTH_SHORT).show()
-                else AlertDialog.Builder(this@MainActivity).setTitle("Send test email?")
+                if (value == null) inlineNotice("Save email settings first")
+                else InlineSettingsPanel.Builder(this@MainActivity).setTitle("Send test email?")
                     .setMessage("A test email will be sent to the configured recipient on the Raspberry Pi.")
                     .setNegativeButton("Cancel", null).setPositiveButton("Send") { _, _ ->
                         isEnabled = false
                         lifecycleScope.launch {
                             val message = try { PhotoMailer(value).test() } catch (e: CancellationException) { throw e }
                             catch (_: Exception) { "Email test not confirmed. Check the Pi configuration and inbox." }
-                            isEnabled = true; Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                            isEnabled = true; inlineNotice(message)
                         }
                     }.show()
             }
@@ -559,7 +599,7 @@ class MainActivity : AppCompatActivity() {
         content.addView(Button(this).apply {
             text = "Disable photo emailing"
             setOnClickListener {
-                AlertDialog.Builder(this@MainActivity).setTitle("Disable photo emailing?")
+                InlineSettingsPanel.Builder(this@MainActivity).setTitle("Disable photo emailing?")
                     .setMessage("Remove the email service connection settings from this TV. The Raspberry Pi configuration is unchanged.")
                     .setNegativeButton("Cancel", null).setPositiveButton("Disable") { _, _ ->
                         InteractiveSettings.clearMail(this@MainActivity); url.text.clear(); pin.text.clear(); token.text.clear()
@@ -570,11 +610,11 @@ class MainActivity : AppCompatActivity() {
             text = "View configured recipients"
             setOnClickListener {
                 val value = InteractiveSettings.mail(this@MainActivity)
-                if (value == null) Toast.makeText(this@MainActivity, "Save email settings first", Toast.LENGTH_SHORT).show()
+                if (value == null) inlineNotice("Save email settings first")
                 else lifecycleScope.launch {
                     val names = try { PhotoMailer(value).recipients().joinToString("\n") { it.name } } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { "Unable to retrieve recipients." }
-                    AlertDialog.Builder(this@MainActivity).setTitle("Configured recipients").setMessage(names).setPositiveButton("OK", null).show()
+                    InlineSettingsPanel.Builder(this@MainActivity).setTitle("Configured recipients").setMessage(names).setPositiveButton("OK", null).show()
                 }
             }
         })
@@ -918,7 +958,7 @@ class MainActivity : AppCompatActivity() {
             val started = SystemClock.elapsedRealtime()
             PlaybackDiagnostics.refresh(source, true)
             updateDiagnostics()
-            android.widget.Toast.makeText(this@MainActivity, "Refreshing photo inventory...", android.widget.Toast.LENGTH_SHORT).show()
+            inlineNotice("Refreshing photo inventory…")
 
             val urls = try {
                 val (result, images) = immichRepository.discoverSelectedAlbums(config, context = this@MainActivity)
@@ -944,7 +984,7 @@ class MainActivity : AppCompatActivity() {
                 if (!config.sameSource(ImmichSettingsStore.discoveryConfig(this@MainActivity))) return@launch
                 val message = if (retained != null) "Refresh failed; retained $retained photos." else "Refresh failed; no saved inventory verified."
                 previewStatusText.text = message
-                android.widget.Toast.makeText(this@MainActivity, message, android.widget.Toast.LENGTH_LONG).show()
+                inlineNotice(message)
                 previewImage.dispose()
                 previewImage.setImageDrawable(null)
                 previewImage.visibility = View.GONE
@@ -961,7 +1001,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             previewStatusText.text = "Preview: loaded ${urls.size} photo(s), showing first"
-            android.widget.Toast.makeText(this@MainActivity, "Inventory refreshed: ${urls.size} photos", android.widget.Toast.LENGTH_LONG).show()
+            inlineNotice("Inventory refreshed: ${urls.size} photos")
             previewImage.visibility = View.VISIBLE
             val apiKey = config.auth?.apiKey.orEmpty()
             previewImage.load(firstUrl, previewLoader.value) {
@@ -997,7 +1037,7 @@ class MainActivity : AppCompatActivity() {
                 val report = DiagnosticReport.create(this@MainActivity, config)
                 if (config.sameSource(ImmichSettingsStore.discoveryConfig(this@MainActivity))) {
                     eligibleCountText.text = "Eligible photographs: ${report.inventory}"
-                    diagnosticsText.text = report.details
+                    diagnosticsText.text = report.details + "\n\n" + VideoDiagnostics.report()
                     overviewInventory.text = report.inventory
                     diagnosticInventory.text = report.inventory
                     val enriched = report.details.contains("Smart metadata: Last complete refresh")
@@ -1026,23 +1066,22 @@ class MainActivity : AppCompatActivity() {
                 val config = ImmichSettingsStore.discoveryConfig(this@MainActivity)
                 val report = DiagnosticReport.create(this@MainActivity, config)
                 withContext(Dispatchers.IO) {
-                    File(noBackupFilesDir, DIAGNOSTIC_FILE).writeText(report.details)
+                    File(noBackupFilesDir, DIAGNOSTIC_FILE).writeText(report.details + "\n\n" + VideoDiagnostics.report())
                 }
                 try {
                     saveDiagnostics.launch("screen-saver-diagnostics.txt")
                 } catch (_: android.content.ActivityNotFoundException) {
                     if (Build.VERSION.SDK_INT >= 29) {
-                        val name = withContext(Dispatchers.IO) { saveDiagnosticsToDownloads(report.details) }
-                        Toast.makeText(this@MainActivity, "Saved in Downloads as $name", Toast.LENGTH_LONG).show()
+                        val name = withContext(Dispatchers.IO) { saveDiagnosticsToDownloads(report.details + "\n\n" + VideoDiagnostics.report()) }
+                        inlineNotice("Saved in Downloads as $name")
                     } else {
-                        Toast.makeText(this@MainActivity, "Report saved. Debug builds can retrieve it through ADB.",
-                            Toast.LENGTH_LONG).show()
+                        inlineNotice("Report saved. Debug builds can retrieve it through ADB.")
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                Toast.makeText(this@MainActivity, "Unable to create diagnostics.", Toast.LENGTH_LONG).show()
+                inlineNotice("Unable to create diagnostics.")
             } finally {
                 exportingDiagnostics = false
             }
@@ -1072,15 +1111,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun confirmClearCache() {
-        AlertDialog.Builder(this)
+        InlineSettingsPanel.Builder(this)
             .setTitle("Clear photograph cache?")
             .setMessage("Offline playback will have fewer photographs until downloads replenish the cache.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Clear") { _, _ ->
                 lifecycleScope.launch {
                     val cleared = withContext(Dispatchers.IO) { PhotoStorage.cache(applicationContext).clear() }
-                    Toast.makeText(this@MainActivity, if (cleared) "Photograph cache cleared." else "Some cache files could not be removed.",
-                        Toast.LENGTH_LONG).show()
+                    inlineNotice(if (cleared) "Photograph cache cleared." else "Some cache files could not be removed.")
                     updateDiagnostics()
                 }
             }.show()
