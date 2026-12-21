@@ -55,7 +55,15 @@ internal data class StartupVolumeResult(
     val aborted: Boolean get() = !success
 }
 
-/** Main-thread startup playback gate. Photos are independent; music/video autoplay waits for resolve. */
+/** Actual device indices for the transient startup overlay. */
+internal data class StartupVolumeProgress(val minimum: Int, val maximum: Int, val target: Int, val current: Int) {
+    val currentFraction: Float get() = fraction(current)
+    val targetFraction: Float get() = fraction(target)
+    private fun fraction(value: Int): Float =
+        ((value - minimum).toFloat() / (maximum - minimum).coerceAtLeast(1)).coerceIn(0f, 1f)
+}
+
+/** Spotify waits for the bounded attempt to finish; the result cannot veto playback. */
 internal class StartupAudioGate {
     @Volatile private var pending = true
     @Volatile private var automaticAudioAllowed = false
@@ -63,16 +71,16 @@ internal class StartupAudioGate {
 
     fun reset() { pending = true; automaticAudioAllowed = false; diagnostic = null }
     fun isPending() = pending
-    /** Non-automatic presentation is allowed once startup adjustment has resolved (success or abort). */
-    fun allowsPresentation() = !pending
-    /** Automatic music/video playback starts only after a confirmed safe (or preserved-mute) startup. */
+    /** Video presentation is independent of the volume attempt. */
+    fun allowsPresentation() = true
+    /** Audio startup begins after adjustment finishes, regardless of the volume outcome. */
     fun allowsAutomaticAudio() = !pending && automaticAudioAllowed
     fun diagnosticMessage(): String? = diagnostic
 
     fun resolve(result: StartupVolumeResult) {
-        automaticAudioAllowed = result.allowAutomaticAudio
-        diagnostic = if (result.allowAutomaticAudio) null else result.diagnostic.ifBlank {
-            "Startup volume could not be confirmed; automatic music and video playback skipped."
+        automaticAudioAllowed = true
+        diagnostic = if (result.success) null else result.diagnostic.ifBlank {
+            "Startup volume adjustment did not finish at the configured maximum; playback continues."
         }
         pending = false
     }

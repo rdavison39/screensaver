@@ -14,7 +14,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /** One dream session. All network operations run on the independent serial Spotify worker. */
-internal class SpotifyMusicSession(context: Context, root: FrameLayout, private val openSettings: (Boolean)->Unit, private val otherPanelOpen: ()->Boolean = { false }, private val volume: SpotifyVolumeController = SpotifyVolumeController(context.applicationContext)) {
+internal class SpotifyMusicSession(context: Context, root: FrameLayout, private val openSettings: (Boolean)->Unit, private val otherPanelOpen: ()->Boolean = { false }, private val volume: SpotifyVolumeController = SpotifyVolumeController(context.applicationContext), private val startup: StartupMusicRecorder? = null) {
     private val c=context.applicationContext
     private val handler=Handler(Looper.getMainLooper())
     private val overlay=SpotifyMusicOverlay(context,root)
@@ -138,6 +138,7 @@ internal class SpotifyMusicSession(context: Context, root: FrameLayout, private 
                 } else SpotifyAudio.monitorStatus("No current player returned; monitoring continues without issuing playback commands.")
             } else if(now?.playing==true) {
                 pausedChecks=0; recoveryAttempted=false
+                startup?.recordObservation(true, System.currentTimeMillis(), 0)
                 SpotifyAudio.monitorStatus("Music playing; repeat=${now.repeatState}")
                 if(!closed && !repeatAttempted && now.repeatState!="context" && id!=null) {
                     repeatAttempted=true
@@ -154,8 +155,12 @@ internal class SpotifyMusicSession(context: Context, root: FrameLayout, private 
                     // Recheck ownership immediately before attempting recovery.
                     val latest=readPlayback(report)
                     if(!closed && wantsPlayback && SpotifyRules.owns(latest,id,uri) && latest?.playing==false) {
+                        startup?.recordRecoveryAttempt(System.currentTimeMillis(), "Requested resume after two unexpected paused checks")
                         report.step(SpotifyOperation.CONTROL) { SpotifyAudio.command(c,id,"play") }
-                        advisoryRead(report)
+                        val confirmed = advisoryRead(report) && SpotifyRules.owns(state,device,ownedUri) && state?.playing==true
+                        startup?.recordRecoveryResult(System.currentTimeMillis(), confirmed,
+                            if (confirmed) "Playback resume confirmed" else "Resume requested; confirmation pending")
+                        if (confirmed) startup?.recordObservation(true, System.currentTimeMillis(), 0)
                         SpotifyAudio.monitorStatus("Requested resume after two unexpected paused checks; check playback details for confirmation.")
                     }
                 }
@@ -224,12 +229,24 @@ internal class SpotifyMusicSession(context: Context, root: FrameLayout, private 
     private fun start(p: SpotifyPlaylist, validate:Boolean=true) {
         wantsPlayback=true; pausedChecks=0; recoveryAttempted=false; repeatAttempted=false
         work("Starting playlist…",SpotifyOperation.START) { report ->
-            if(validate) {
-                verifyProfile(report)
-                val available=SpotifyAudio.playlists(c); SpotifyAudio.validateSelection(c,available)
-                if(SpotifyAudio.selected(c)?.id!=p.id) { wantsPlayback=false; selected=SpotifyAudio.selected(c); enabled=SpotifyAudio.enabled(c); SpotifyAudio.requireSelected(c,p) }
+            var recordedFailure=false
+            fun failPhase(phase: String, error: Exception, deviceName: String?=null, deviceAvailable: Boolean?=null) {
+                if(recordedFailure || error is kotlinx.coroutines.CancellationException) return
+                recordedFailure=true
+                val problem=runCatching { SpotifyAudio.operationProblem(c,SpotifyOperation.START,error) }.getOrNull()
+                startup?.recordAttempt(StartupMusicRecorder.Attempt(false,phase,problem?.issue?.name ?: spotifyIssue(error).name,
+                    problem?.text ?: error.message,deviceName,deviceAvailable,false,System.currentTimeMillis()))
             }
-            val target=report.step(SpotifyOperation.TARGET) { SpotifyAudio.resolveTarget(c) }
+            if(validate) {
+                try { verifyProfile(report) } catch(e: Exception) { failPhase("profile",e); throw e }
+                try {
+                    val available=SpotifyAudio.playlists(c); SpotifyAudio.validateSelection(c,available)
+                    if(SpotifyAudio.selected(c)?.id!=p.id) { wantsPlayback=false; selected=SpotifyAudio.selected(c); enabled=SpotifyAudio.enabled(c); SpotifyAudio.requireSelected(c,p) }
+                } catch(e: Exception) { failPhase("playlists",e); throw e }
+            }
+            val target=try { report.step(SpotifyOperation.TARGET) { SpotifyAudio.resolveTarget(c) } }
+                catch(e: Exception) { startup?.device(SpotifyAudio.deviceName(c),false); failPhase("target",e,SpotifyAudio.deviceName(c),false); throw e }
+            startup?.device(target.name,true)
             if(closed) return@work
             try {
                 report.step(SpotifyOperation.START) { SpotifyAudio.start(c,target.id,p) }
@@ -242,16 +259,22 @@ internal class SpotifyMusicSession(context: Context, root: FrameLayout, private 
                     if(SpotifyRules.owns(now,target.id,p.uri) && now?.playing==true)
                         SpotifyAudio.command(c,target.id,"pause")
                 }
+                failPhase("play",e,target.name,true)
                 throw e
             }
+            startup?.recordAttempt(StartupMusicRecorder.Attempt(true,"play",null,null,target.name,true,true,System.currentTimeMillis()))
             // Stop is queued behind this operation; avoid any further start-related requests after exit.
             if(!closed) {
                 // Spotify player changes can be eventually consistent. Verify before applying preferences.
+                var reads=0
                 for (attempt in 0..2) {
                     if (closed) break
                     if (attempt > 0) Thread.sleep(500)
+                    reads++
                     if (advisoryRead(report) && SpotifyRules.owns(state,device,ownedUri)) break
                 }
+                val observed = if (SpotifyRules.owns(state,device,ownedUri)) state?.playing else null
+                if (!closed) startup?.recordObservation(observed, System.currentTimeMillis(), reads, initialVerification = true)
                 if(!closed && SpotifyRules.owns(state,device,ownedUri)) {
                     val shuffled=report.optional(SpotifyOperation.SHUFFLE) { SpotifyAudio.shuffle(c,target.id,SpotifyAudio.shuffle(c)) }
                     // Do not add follow-up traffic after a failed preference request. The existing monitor
@@ -357,12 +380,14 @@ internal class SpotifyMusicSession(context: Context, root: FrameLayout, private 
                 val p=selected ?: run { message="Choose a playlist first."; return }
                 if(!enabled) { enabled=true; SpotifyAudio.setEnabled(c,true); start(p) }
                 else if(state?.playing==true && SpotifyRules.owns(state,device,ownedUri)) { wantsPlayback=false; work("Pausing…",SpotifyOperation.CONTROL) { report -> pauseOwned(report) } }
-                else if(SpotifyRules.owns(state,device,ownedUri)) { wantsPlayback=true; pausedChecks=0; recoveryAttempted=false; work("Resuming…",SpotifyOperation.CONTROL) { report ->
+                else if(SpotifyRules.owns(state,device,ownedUri)) { wantsPlayback=true; pausedChecks=0; recoveryAttempted=false; startup?.recordRecoveryAttempt(System.currentTimeMillis(),"Manual play selected"); work("Resuming…",SpotifyOperation.CONTROL) { report ->
                     val now=verifyOwned(report); val id=device
                     if(now!=null && id!=null && !closed) {
                         report.step(SpotifyOperation.CONTROL) { SpotifyAudio.command(c,id,"play") }
                         state=now.copy(playing=true)
-                        advisoryRead(report)
+                        val confirmed=advisoryRead(report) && SpotifyRules.owns(state,device,ownedUri) && state?.playing==true
+                        startup?.recordRecoveryResult(System.currentTimeMillis(),confirmed,if(confirmed) "Manual play confirmed" else "Manual play requested; confirmation pending")
+                        if(confirmed) startup?.recordObservation(true,System.currentTimeMillis(),0)
                     }
                 } } else start(p)
             }

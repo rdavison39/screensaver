@@ -6,9 +6,11 @@ import android.content.Context
 internal class SpotifyVolumeController internal constructor(
     private val port: StartupVolumePort,
     private val ownership: StartupVolumeOwnership,
-    private val scheduler: StartupVolumeScheduler
+    private val scheduler: StartupVolumeScheduler,
+    private val progress: (StartupVolumeProgress?) -> Unit = {}
 ) {
-    constructor(c: Context) : this(AndroidStartupVolumePort(c.applicationContext), sharedOwnership, AndroidStartupVolumeScheduler())
+    constructor(c: Context, progress: (StartupVolumeProgress?) -> Unit = {}) :
+        this(AndroidStartupVolumePort(c.applicationContext), sharedOwnership, AndroidStartupVolumeScheduler(), progress)
 
     companion object {
         private val lock = Any()
@@ -33,6 +35,8 @@ internal class SpotifyVolumeController internal constructor(
     private var configuredMaximum = StartupVolumeSettings.DEFAULT_MAXIMUM
     private var allowedMaximum = StartupVolumeSettings.DEFAULT_MAXIMUM
     private var targetValue = 0
+    private var deviceMinimum = 0
+    private var deviceMaximum = 0
     private var startedAtMs = 0L
     private var stepsIssued = 0
     private var receiverOverride = false
@@ -57,6 +61,12 @@ internal class SpotifyVolumeController internal constructor(
     private fun current(): Int = port.current()
     private fun muted(): Boolean = port.muted()
     private fun report(message: String) { port.report(message) }
+    private fun showProgress(actual: Int) {
+        if (actual >= deviceMinimum && original != null && !originalMuted && original!! > targetValue) {
+            runCatching { progress(StartupVolumeProgress(deviceMinimum, deviceMaximum, targetValue, actual)) }
+        }
+    }
+    private fun dismissProgress() { runCatching { progress(null) } }
 
     private fun markManualLocked() {
         val first = !guard.isManual()
@@ -116,6 +126,8 @@ internal class SpotifyVolumeController internal constructor(
                 val min = port.min()
                 val floor = min.coerceAtLeast(0)
                 val ceiling = max.coerceAtLeast(floor)
+                deviceMinimum = floor
+                deviceMaximum = ceiling
                 configuredMaximum = policy.maximum.coerceAtLeast(0)
                 allowedMaximum = configuredMaximum.coerceIn(floor, ceiling)
                 original = current()
@@ -136,9 +148,11 @@ internal class SpotifyVolumeController internal constructor(
                     return true
                 }
                 if (original!! > targetValue) {
+                    showProgress(original!!)
                     port.setVolume(targetValue)
                     changed = true
                     expected = current()
+                    showProgress(expected)
                     report("InitialAdjustment: original=$original target=$targetValue immediate=$expected changed=true")
                 } else {
                     report("No reduction required: current=$original configuredMaximum=${policy.maximum} target=$targetValue")
@@ -149,12 +163,13 @@ internal class SpotifyVolumeController internal constructor(
                 return true
             } catch (e: Exception) {
                 cancelAdjustmentLocked()
+                dismissProgress()
                 if (ownership.isOwner(this)) { ownership.release(this); original = null; changed = false }
                 report("Preparation failed: ${e.javaClass.simpleName}: ${e.message ?: "no message"}")
                 val actual = runCatching { current() }.getOrDefault(-1)
                 val res = StartupVolumeResult(StartupVolumeOutcome.FAILED, actual, configuredMaximum,
-                    targetValue, actual, stepsIssued, 0L, false, false,
-                    "Startup volume could not be confirmed; automatic music and video playback skipped.")
+                    targetValue, actual, stepsIssued, 0L, false, true,
+                    "Startup volume could not be confirmed; playback continues.")
                 completionResult = res
                 notifyLocked(res)
                 return false
@@ -168,6 +183,7 @@ internal class SpotifyVolumeController internal constructor(
             adjustmentActive = false
             adjustmentToken++
             pendingTask = null
+            dismissProgress()
             report("Aborted: reason=ownership_lost target=$targetValue steps=$stepsIssued")
             return false
         }
@@ -181,12 +197,11 @@ internal class SpotifyVolumeController internal constructor(
             try {
                 if (muted()) { markManualLocked(); abortLocked(StartupVolumeOutcome.ABORTED_MUTE, "mute_observed", currentOr()); return }
                 val actual = current()
+                showProgress(actual)
                 val orig = original ?: actual
-                val immediateExpected = if (orig > targetValue) targetValue else orig
-                val singleCecStep = (orig - 1).coerceAtLeast(allowedMaximum)
                 when {
-                    actual == immediateExpected -> completeLocked(token, actual)
-                    orig > allowedMaximum && actual == singleCecStep && actual > allowedMaximum -> {
+                    actual <= allowedMaximum -> scheduleFinalVerificationLocked(token)
+                    orig > allowedMaximum && actual <= orig -> {
                         receiverOverride = true
                         report("ReceiverOverrideDetected: original=$orig target=$targetValue settled=$actual")
                         currentExpected = actual
@@ -194,14 +209,7 @@ internal class SpotifyVolumeController internal constructor(
                         issueNextStepLocked(token)
                     }
                     else -> {
-                        markManualLocked()
-                        val reason = when {
-                            actual > orig -> "unexpected_increase"
-                            actual == orig -> "ambiguous_unchanged"
-                            actual < immediateExpected -> "unexpected_decrease"
-                            else -> "ambiguous_decrease"
-                        }
-                        abortLocked(StartupVolumeOutcome.ABORTED_UNEXPECTED, reason, actual)
+                        abortLocked(StartupVolumeOutcome.ABORTED_UNEXPECTED, "unexpected_increase", actual)
                     }
                 }
             } catch (e: Exception) { abortFailureLocked(e) }
@@ -232,6 +240,7 @@ internal class SpotifyVolumeController internal constructor(
             port.setVolume(next)
             changed = true
             expected = next
+            showProgress(currentOr())
         } catch (e: Exception) { abortFailureLocked(e); return }
         lastStepTarget = next
         if (retry) report("StepRetry: index=$stepsIssued target=$next expectedBefore=$currentExpected")
@@ -246,16 +255,13 @@ internal class SpotifyVolumeController internal constructor(
             try {
                 if (muted()) { markManualLocked(); abortLocked(StartupVolumeOutcome.ABORTED_MUTE, "mute_observed", currentOr()); return }
                 val actual = current()
+                showProgress(actual)
                 when {
-                    actual == expectedStep -> {
+                    actual <= expectedStep -> {
                         currentExpected = actual
                         stepRetryUsed = false
                         if (actual <= allowedMaximum) scheduleFinalVerificationLocked(token)
                         else issueNextStepLocked(token)
-                    }
-                    actual < expectedStep -> {
-                        markManualLocked()
-                        abortLocked(StartupVolumeOutcome.ABORTED_UNEXPECTED, "unexpected_decrease", actual)
                     }
                     actual > currentExpected -> abortLocked(StartupVolumeOutcome.ABORTED_UNEXPECTED, "unexpected_increase", actual)
                     !stepRetryUsed -> { stepRetryUsed = true; issueNextStepLocked(token, retry = true) }
@@ -285,10 +291,10 @@ internal class SpotifyVolumeController internal constructor(
             try {
                 if (muted()) { markManualLocked(); abortLocked(StartupVolumeOutcome.ABORTED_MUTE, "mute_observed", currentOr()); return }
                 val actual = current()
+                showProgress(actual)
                 when {
-                    actual == allowedMaximum -> completeLocked(token, actual)
+                    actual <= allowedMaximum -> completeLocked(token, actual)
                     actual > allowedMaximum -> abortLocked(StartupVolumeOutcome.ABORTED_UNEXPECTED, "settled_verification_failed", actual)
-                    else -> { markManualLocked(); abortLocked(StartupVolumeOutcome.ABORTED_UNEXPECTED, "unexpected_decrease", actual) }
                 }
             } catch (e: Exception) { abortFailureLocked(e) }
         }
@@ -299,9 +305,13 @@ internal class SpotifyVolumeController internal constructor(
     private fun completeLocked(token: Long, actual: Int) {
         if (!activeAdjustmentLocked(token)) return
         val duration = (scheduler.now() - startedAtMs).coerceAtLeast(0L)
+        // Guarded restoration must compare against the receiver's settled index,
+        // which can be below the last requested index after HDMI-CEC feedback.
+        expected = actual
         adjustmentActive = false
         adjustmentToken++
         pendingTask = null
+        dismissProgress()
         report("Settled: configuredMaximum=$configuredMaximum target=$targetValue actual=$actual steps=$stepsIssued receiverOverride=$receiverOverride durationMs=$duration")
         report("Prepared: original=$original, target=$targetValue, actual=$actual, changed=$changed, muted=false")
         val res = StartupVolumeResult(StartupVolumeOutcome.COMPLETE, original ?: actual, configuredMaximum,
@@ -316,16 +326,13 @@ internal class SpotifyVolumeController internal constructor(
         adjustmentToken++
         pendingTask?.cancel()
         pendingTask = null
+        dismissProgress()
         val isMuted = runCatching { muted() }.getOrDefault(false)
-        val safe = isMuted || (actual >= 0 && actual <= allowedMaximum)
-        val diagnostic = when {
-            safe -> ""
-            actual >= 0 -> "Startup volume remains above the configured maximum $configuredMaximum (current $actual); automatic music and video playback skipped."
-            else -> "Startup volume could not be confirmed; automatic music and video playback skipped."
-        }
+        val diagnostic = if (isMuted) "Startup mute preserved; playback continues."
+            else "Startup volume adjustment ended: reason=$reason current=$actual target=$targetValue; playback continues."
         report("Aborted: reason=$reason outcome=${outcome.name} target=$targetValue actual=$actual steps=$stepsIssued durationMs=$duration")
         val res = StartupVolumeResult(outcome, original ?: actual, configuredMaximum, targetValue, actual,
-            stepsIssued, duration, receiverOverride, safe, diagnostic)
+            stepsIssued, duration, receiverOverride, true, diagnostic)
         completionResult = res
         notifyLocked(res)
     }
@@ -337,12 +344,11 @@ internal class SpotifyVolumeController internal constructor(
         adjustmentToken++
         pendingTask?.cancel()
         pendingTask = null
+        dismissProgress()
         report("Aborted: reason=failure error=${e.javaClass.simpleName} target=$targetValue actual=$actual steps=$stepsIssued durationMs=$duration")
-        val isMuted = runCatching { muted() }.getOrDefault(false)
-        val safe = isMuted || (actual >= 0 && actual <= allowedMaximum)
-        val diagnostic = if (safe) "" else "Startup volume could not be confirmed; automatic music and video playback skipped."
+        val diagnostic = "Startup volume adjustment failed: ${e.javaClass.simpleName}; playback continues."
         val res = StartupVolumeResult(StartupVolumeOutcome.FAILED, original ?: actual, configuredMaximum,
-            targetValue, actual, stepsIssued, duration, receiverOverride, safe, diagnostic)
+            targetValue, actual, stepsIssued, duration, receiverOverride, true, diagnostic)
         completionResult = res
         notifyLocked(res)
     }
@@ -352,6 +358,7 @@ internal class SpotifyVolumeController internal constructor(
         adjustmentToken++
         pendingTask?.cancel()
         pendingTask = null
+        dismissProgress()
     }
 
     private fun cancelRestoreLocked() {

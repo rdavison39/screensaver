@@ -324,7 +324,6 @@ class MyDreamService : DreamService() {
         if (!settings.enabled || !videoCadence.lookahead(settings.every, 3) || paused || manualAdvance ||
             forcedVideoScope != null || videoPlayback?.active != false || !history.atLatest ||
             localPlayback() || activeImageView().drawable == null || !videoFailures.automaticAllowed(SystemClock.elapsedRealtime())) return
-        if (!startupGate.allowsAutomaticAudio()) return
         startVideo(config, settings, VideoStart.AUTOMATIC)
     }
 
@@ -466,6 +465,7 @@ class MyDreamService : DreamService() {
         var verifiedDirect = false
         var counted = false
         var observedRange = false
+        val historyState = VideoHistoryState()
     }
 
     private fun prefetchDuringPlayback() {
@@ -833,35 +833,58 @@ class MyDreamService : DreamService() {
     }
 
     private fun recordVideoPresentation(plan: PlannedVideo?, watch: VideoWatch?, terminal: Boolean) {
-        val reservation = plan?.reservation ?: return
-        if (plan.scope != videoScope || watch == null) return
-        if (watch.presented && !plan.counted) {
-            // Inventory can refresh during handoff. Do not reset a newly incomplete cycle.
-            val stillValid=validVideoReservation(plan)
-            if(stillValid || !reservation.newCycle && reservation.asset !in videoSpanStore.rotation().seen)
-                videoSpanStore.present(reservation)
-            else rotationFallbacks++
-            plan.counted = true
-            if(plan.intent==VideoStart.AUTOMATIC) endVideoOpportunity(OpportunityEnd.PLAYED)
-            videoFailures.success(plan.id)
-            videoSpanStore.clearDeferred(plan.id)
-            videoPlayback?.measuredOriginalDuration?.let { learnVideoDuration(plan,it) }
-            watch.source?.let {
-                videoSpanStore.displayed(plan.id,it,false)
-                plan.observedRange = true
+        if (plan == null || watch == null) return
+        val historyPlan = VideoHistoryPlan(
+            scope = plan.scope?.let { videoScopeIdentity(it) },
+            assetId = plan.id,
+            intent = plan.intent,
+            reservation = plan.reservation,
+            sourceDuration = videoInventory[plan.id]?.takeIf { it > 0L } ?: plan.originalDuration,
+            fallback = plan.reservation?.fallback == true,
+            replay = plan.replay != null
+        )
+        val attemptPresent: (() -> Boolean)? = if (plan.reservation != null && !plan.counted) {
+            {
+                val reservation = plan.reservation!!
+                // Inventory can refresh during handoff. Do not reset a newly incomplete cycle.
+                val stillValid = validVideoReservation(plan)
+                val accepted = stillValid || !reservation.newCycle && reservation.asset !in videoSpanStore.rotation().seen
+                if (accepted) {
+                    videoSpanStore.present(reservation)
+                } else rotationFallbacks++
+                plan.counted = true
+                if (plan.intent == VideoStart.AUTOMATIC) endVideoOpportunity(OpportunityEnd.PLAYED)
+                videoFailures.success(plan.id)
+                videoSpanStore.clearDeferred(plan.id)
+                videoPlayback?.measuredOriginalDuration?.let { learnVideoDuration(plan, it) }
+                watch.source?.let {
+                    videoSpanStore.displayed(plan.id, it, false)
+                    plan.observedRange = true
+                }
+                VideoDiagnostics.event("rotation_presented", watch.visibleMs,
+                    "cycle=${videoSpanStore.rotation().cycle} fallback=${reservation.fallback} source_observed=${watch.source != null}")
+                publishRotation()
+                accepted
             }
-            VideoDiagnostics.event("rotation_presented",watch.visibleMs,
-                "cycle=${videoSpanStore.rotation().cycle} fallback=${reservation.fallback} source_observed=${watch.source != null}")
-            publishRotation()
-        }
-        if (terminal && plan.counted) {
-            if (watch.completed) rotationComplete++ else rotationPartial++
-            if (watch.source == null) rotationUnknownRanges++
-            else videoSpanStore.displayed(plan.id,watch.source,plan.observedRange)
-            VideoDiagnostics.event("rotation_outcome",watch.visibleMs,
-                "completed=${watch.completed} source_observed=${watch.source != null} source_covered_ms=${watch.source?.length ?: 0L}")
-            publishRotation()
-        }
+        } else null
+        val terminalAccounting: (() -> Unit)? = if (terminal) {
+            {
+                if (plan.counted) {
+                    if (watch.completed) rotationComplete++ else rotationPartial++
+                    if (watch.source == null) rotationUnknownRanges++
+                    else videoSpanStore.displayed(plan.id, watch.source, plan.observedRange)
+                    VideoDiagnostics.event("rotation_outcome", watch.visibleMs,
+                        "completed=${watch.completed} source_observed=${watch.source != null} source_covered_ms=${watch.source?.length ?: 0L}")
+                    publishRotation()
+                }
+            }
+        } else null
+        VideoPresentationHistory.record(
+            plan = historyPlan, state = plan.historyState, watch = watch, terminal = terminal,
+            testMode = videoTestMode, scopeMatches = plan.scope == null || plan.scope == videoScope,
+            source = videoSpanStore, attemptPresent = attemptPresent, terminalAccounting = terminalAccounting,
+            at = System.currentTimeMillis(),
+            emit = { MediaDiagnostics.recordRecent(applicationContext, it) })
     }
 
     private fun learnVideoDuration(plan: PlannedVideo, duration: Long) {
@@ -1009,7 +1032,9 @@ class MyDreamService : DreamService() {
     private val history = DisplayHistory<RememberedDisplay>()
     private var interactiveController: InteractiveController? = null
     private var musicSession: SpotifyMusicSession? = null
+    private var startupRecorder: StartupMusicRecorder? = null
     private var startupVolume: SpotifyVolumeController? = null
+    private var volumeOverlay: StartupVolumeOverlay? = null
     private val startupGate = StartupAudioGate()
     private var dreamActive = false
     private var volumeSessionClosed = false
@@ -1192,6 +1217,17 @@ class MyDreamService : DreamService() {
             return
         }
         cancelFrame()
+        runCatching {
+            val key = ImmichSettingsStore.discoveryConfig(this).shuffleScope()
+            val now = System.currentTimeMillis()
+            display.assets.forEachIndexed { index, asset ->
+                MediaDiagnostics.recordRecent(applicationContext, RecentMediaEntry(
+                    at = now + index, kind = MediaKind.PHOTO, assetId = asset, scope = key,
+                    mode = PresentationMode.HISTORY_REPLAY, counted = false, companion = index > 0,
+                    companionOf = if (index > 0) display.assets.firstOrNull() else null,
+                    cycle = null, photoRepeat = PhotoRepeat.NOT_APPLICABLE))
+            }
+        }
         for (view in listOf(primaryImageView, secondaryImageView)) view.animate().withEndAction(null).cancel()
         activeImageView().dividerSplit = display.split
         activeImageView().setImageBitmap(display.image)
@@ -1366,7 +1402,7 @@ class MyDreamService : DreamService() {
                 updateVideoInventory(config,videoSettings)
                 videoFreshFrame = videoSettings.enabled
                 val engine = videoPlayback
-                if(videoSettings.enabled && startupGate.allowsAutomaticAudio() && videoCadence.due(videoSettings.every)) {
+                if(videoSettings.enabled && videoCadence.due(videoSettings.every)) {
                     beginVideoOpportunity()
                     val plan=videoPlan
                     if(plan?.intent==VideoStart.AUTOMATIC && !validVideoReservation(plan)) stopVideo("rotation_revalidate")
@@ -1453,6 +1489,23 @@ class MyDreamService : DreamService() {
             videoScopeFor(ImmichSettingsStore.discoveryConfig(this), VideoSettings.read(this)), SystemClock.elapsedRealtime())
         isInteractive = launchMode != null || InteractiveSettings.enabled(this)
         isFullscreen = true
+        startupRecorder = null
+        runCatching {
+            val now = System.currentTimeMillis()
+            val trigger = StartupTrigger.describe(launchMode != null,
+                StartupTrigger.consumeSettingsStart(SystemClock.elapsedRealtime()))
+            val id = "$now-${SystemClock.elapsedRealtime()}"
+            val connected = SpotifyAudio.connected(this)
+            val session = StartupMusicSession(
+                id = id, startedAt = now, version = BuildConfig.VERSION_NAME, build = BuildConfig.VERSION_CODE,
+                trigger = trigger, autostartEnabled = SpotifyAudio.enabled(this),
+                accountName = SpotifyAudio.savedAccount(this)?.name,
+                playlistName = SpotifyAudio.selected(this)?.name,
+                renewalRequired = SpotifyAudio.needsRenewal(this),
+                configuredPlayer = if (connected) SpotifyAudio.deviceName(this) else null
+            )
+            startupRecorder = MediaDiagnostics.beginStartup(this, session)
+        }
 
         frameBackground = FixedPhotoBackground(this)
         primaryImageView = newSlideImageView()
@@ -1517,11 +1570,12 @@ class MyDreamService : DreamService() {
         rootContainer = container
         VideoDiagnostics.reset()
         videoFailures.reset()
-        startupVolume = SpotifyVolumeController(applicationContext)
+        volumeOverlay = StartupVolumeOverlay(container)
+        startupVolume = SpotifyVolumeController(applicationContext) { volumeOverlay?.update(it) }
         videoPlayback = VideoPlayback(this, videoLayer, handler, videoRandom,
             canPresent = {
                 !transitioning && interactiveController?.isOpen != true && musicSession?.isOpen != true &&
-                    !videoInfoOpen && startupGate.allowsPresentation()
+                    !videoInfoOpen
             },
             visible = ::showVideo,
             retain = ::retainVideo,
@@ -1552,33 +1606,46 @@ class MyDreamService : DreamService() {
         if (launchMode == null) slideshowRunnable.run() else startVideoTest(launchMode)
     }
 
-    /** Resolves startup playback gate after the bounded volume check; photos may already be running. */
+    /** Starts Spotify after the bounded volume attempt; photo and video playback already run independently. */
     private fun onStartupVolumeFinished(result: StartupVolumeResult) {
         if (!dreamActive || volumeSessionClosed) return
         startupGate.resolve(result)
+        volumeOverlay?.update(null)
         val notice = startupGate.diagnosticMessage()
-        if (notice != null) {
-            Log.i("ScreenSaverVolume", "PlaybackGate: musicAutostart=false videoAutostart=false diagnostic=$notice")
-            inlineNotice(notice)
-        } else {
-            Log.i("ScreenSaverVolume", "PlaybackGate: musicAutostart=${startupGate.allowsAutomaticAudio()} videoAutostart=${startupGate.allowsAutomaticAudio()} outcome=${result.outcome.name}")
-        }
+        Log.i("ScreenSaverVolume", "PlaybackGate: musicAutostart=${startupGate.allowsAutomaticAudio()} videoAutostart=true outcome=${result.outcome.name} settled=${result.settled}")
+        if (notice != null) inlineNotice(notice)
         val container = rootContainer ?: return
         val controller = startupVolume ?: return
         if (musicSession != null) return
+        val recorder = startupRecorder
+        recorder?.recordVolumeGate(result.outcome.name, result.original, result.target, result.settled,
+            result.steps, result.receiverOverride, result.durationMs, startupGate.allowsAutomaticAudio(), notice)
         musicSession = SpotifyMusicSession(this, container, { addAccount ->
             // Launch while the dream is visible, then finish so it cannot cover Settings.
             try {
                 startActivity(android.content.Intent(this,MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra("settings_category",7).putExtra("spotify_add_account",addAccount))
                 finish()
             } catch (_:Exception) { inlineNotice("Open ScreenSaver settings from TV Home.") }
-        }, { interactiveController?.isOpen == true || videoInfoOpen }, controller)
-        if (startupGate.allowsAutomaticAudio()) musicSession?.begin()
+        }, { interactiveController?.isOpen == true || videoInfoOpen }, controller, recorder)
+        if (startupGate.allowsAutomaticAudio()) {
+            val reason = when {
+                !SpotifyAudio.enabled(this) -> "Music autostart is disabled"
+                SpotifyAudio.selected(this) == null -> "No Spotify playlist selected"
+                !SpotifyAudio.connected(this) -> "Spotify is not paired"
+                else -> null
+            }
+            if (reason != null) recorder?.notAttempted(reason) else musicSession?.begin()
+        } else {
+            recorder?.notAttempted(notice ?: "Startup volume gate withheld automatic audio")
+        }
     }
 
     private fun closeVolumeSession() {
         if (volumeSessionClosed) return
         volumeSessionClosed = true
+        volumeOverlay?.update(null)
+        volumeOverlay = null
+        startupRecorder?.recordEnded(System.currentTimeMillis())
         val session = musicSession
         musicSession = null
         if (session != null) session.end()
@@ -2020,6 +2087,7 @@ class MyDreamService : DreamService() {
         smartChoice: SmartChoice? = null,
         smartSettings: SmartSettings? = null
     ) {
+        val manualPresentation = manualAdvance
         val nextView = inactiveImageView()
         val previousView = activeImageView()
         val fadeDuration = transitionDurationMs(intervalMs)
@@ -2045,8 +2113,8 @@ class MyDreamService : DreamService() {
                     whenVisible(nextView, frame) {
                         recordVideoCadence(asset, config)
                         if (smart != null && smartChoice != null && smartSettings != null)
-                            recordSmart(config, smart, smartChoice, smartSettings, offline)
-                        else recordDisplayed(asset, shuffle, config, offline)
+                            recordSmart(config, smart, smartChoice, smartSettings, offline, manual = manualPresentation)
+                        else recordDisplayed(asset, shuffle, config, offline, manual = manualPresentation)
                         if ((!paused || manualAdvance) && shouldUseSideBySide(primaryDrawable)) {
                             val paired = if (smart != null && smartSettings != null)
                                 smart.choose(smartSettings, visibleAssets + incomingAssets + asset, if (offline) cachedAssets else null, asset,allowNewCycle=false)
@@ -2127,7 +2195,14 @@ class MyDreamService : DreamService() {
                             recordVideoCadence(companion, config)
                             if (smart != null && smartChoice != null && smartSettings != null)
                                 recordSmart(config, smart, smartChoice, smartSettings, offline, primary)
-                            else if (!offline && shuffle != null) shuffle.displayed(primary, companion)
+                            else if (!offline && shuffle != null) {
+                                runCatching {
+                                    PresentationHistoryHooks.onlineShuffleCompanion(shuffle, primary, companion,
+                                        config.shuffleScope(), manualAdvance, System.currentTimeMillis()) {
+                                        MediaDiagnostics.recordRecent(applicationContext, it)
+                                    }
+                                }
+                            }
                             else recordDisplayed(companion, shuffle, config, offline, primary)
                             if (!transitioning && targetView === activeImageView()) rememberDisplay(update = true)
                             manualAdvance = false
@@ -2141,7 +2216,9 @@ class MyDreamService : DreamService() {
     }
 
     private fun recordDisplayed(asset: String, shuffle: ShuffleRotation?, config: DiscoveryConfig,
-        offline: Boolean, primary: String? = null) {
+        offline: Boolean, primary: String? = null, manual: Boolean = false) {
+        val tracked = shuffle != null
+        val usedBefore = shuffle?.cycleUsed(asset) == true
         val repeat = offline && (shuffle?.isUsed(asset) ?: offlineOrder.hasPlayed(asset))
         if (offline) {
             offlineOrder.displayed(asset)
@@ -2153,6 +2230,20 @@ class MyDreamService : DreamService() {
             PlaybackDiagnostics.update(source) {
                 it.copy(offline = offline, repeating = repeat || primary != null && it.repeating)
             }
+        }
+        runCatching {
+            val mode = when {
+                offline -> PresentationMode.OFFLINE
+                primary != null -> PresentationMode.AUTOMATIC
+                manual -> PresentationMode.MANUAL_NEXT
+                else -> PresentationMode.AUTOMATIC
+            }
+            MediaDiagnostics.recordRecent(applicationContext, RecentMediaEntry(
+                at = System.currentTimeMillis(), kind = MediaKind.PHOTO, assetId = asset,
+                scope = config.shuffleScope(), mode = mode, counted = tracked,
+                companion = primary != null, companionOf = primary, cycle = shuffle?.cycleNumber,
+                photoRepeat = MediaClassification.shufflePhoto(offline, usedBefore, tracked,
+                    shuffle?.cycleNumber ?: 1)))
         }
     }
 
@@ -2653,11 +2744,24 @@ class MyDreamService : DreamService() {
     }
 
     private fun recordSmart(config: DiscoveryConfig, smart: SmartRotation, choice: SmartChoice, settings: SmartSettings,
-        offline: Boolean, primary: String? = null) {
+        offline: Boolean, primary: String? = null, manual: Boolean = false) {
         val key = config.shuffleScope() ?: return
         val display = smart.displayed(choice, offline, primary)
         SmartPlaybackWriter.record(applicationContext, key, choice, display, settings.similarity)
         PlaybackDiagnostics.update(key) { it.copy(offline = offline) }
+        runCatching {
+            val companion = primary != null
+            val mode = when {
+                offline -> PresentationMode.OFFLINE
+                companion -> PresentationMode.AUTOMATIC
+                manual -> PresentationMode.MANUAL_NEXT
+                else -> PresentationMode.AUTOMATIC
+            }
+            MediaDiagnostics.recordRecent(applicationContext, RecentMediaEntry(
+                at = System.currentTimeMillis(), kind = MediaKind.PHOTO, assetId = choice.photo.id,
+                scope = key, mode = mode, counted = true, companion = companion, companionOf = primary,
+                cycle = display.cycle, photoRepeat = MediaClassification.smartPhoto(display, companion)))
+        }
     }
 
     private fun shuffleRotation(config: DiscoveryConfig): ShuffleRotation? {

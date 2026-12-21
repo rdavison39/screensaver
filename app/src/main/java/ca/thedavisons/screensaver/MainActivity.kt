@@ -140,6 +140,7 @@ class MainActivity : AppCompatActivity() {
         val matches=configured?.split(',')?.mapNotNull { android.content.ComponentName.unflattenFromString(it.trim()) }
         if(matches?.size==1 && matches.first()==ours) {
             try {
+                StartupTrigger.markSettingsStart(android.os.SystemClock.elapsedRealtime())
                 startActivity(android.content.Intent(android.content.Intent.ACTION_MAIN).setComponent(android.content.ComponentName("com.android.systemui","com.android.systemui.Somnambulator")))
                 return
             } catch (_: Exception) { /* Sony may not expose this activity. */ }

@@ -1,10 +1,11 @@
 # Ron's ScreenSaver
 
-Native Android TV photo and video screensaver backed by Immich. The installed release is **2.10.1-r6-r10 (versionCode 51)** on the Sony Bravia. The reviewed replacement APK is retained under `working_files/candidates/R6_R10_CANDIDATE-20261217-234242-288/` (SHA-256 `622DC6AE05722A79A962BE87CE70DA72114D5D4EC0965064808E01288C70F113`). Installation, startup-volume reduction and automatic video cycle recovery are evidenced; remaining acceptance items are listed in the [release record](docs/testing/R6_R10_51_RELEASE.md).
+Native Android TV photo and video screensaver backed by Immich. The installed and owner-accepted final release is **2.10.2-r6-r12 (versionCode 53)** on the Sony Bravia. The reviewed APK is retained under `working_files/candidates/R6_R12_CANDIDATE-20261220-151946/` (24,557,645 bytes, SHA-256 `6D60F10ECB5FC16E135B611F39EF634AE1D49BA450E732AC0A2F3A9A5EF12326`). Installation, natural automatic startup and playback are evidenced; the owner accepted the one-point startup-volume discrepancy (settled 36 against target 35) and waived the remaining qualification cycles and the two-hour monitoring. See the [release record](docs/testing/R6_R12_53_RELEASE.md) for verified results, accepted limitations and rollback information.
 
 ## Start here
 
-- [Release record](docs/testing/R6_R10_51_RELEASE.md): version, verification, physical evidence and remaining checks.
+- [Release record](docs/testing/R6_R12_53_RELEASE.md): final release identity, version history, verification, physical acceptance outcome, accepted limitations and recovery.
+- [R6-R10 (51) record](docs/testing/R6_R10_51_RELEASE.md): previous milestone release evidence.
 - [Current status](working_files/CURRENT_STATUS.md): local operational handoff (excluded from Git).
 - [FOR-NEXT-SPRINT.md](FOR-NEXT-SPRINT.md): historical handover; its older baseline is superseded by the release record.
 - [AGENTS.md](AGENTS.md): mandatory development rules.
@@ -12,12 +13,12 @@ Native Android TV photo and video screensaver backed by Immich. The installed re
 - [Installation and rollback](docs/deployment/SONY_BRAVIA_INSTALLATION.md).
 - [Historical picture-frame acceptance](docs/testing/SPRINT_004_BUILD_001C_ACCEPTANCE.md).
 - [Historical Sprint 003 acceptance](docs/testing/SPRINT_003_BUILD_006_ACCEPTANCE.md).
-- [R6-R10 recovery requirements](docs/requirements/SPRINT_010_BUILD_001_R6_R10.md).
+- [R6-R12 requirements](docs/requirements/SPRINT_012_BUILD_001_R6_R12.md) and [R6-R10 recovery requirements](docs/requirements/SPRINT_010_BUILD_001_R6_R10.md).
 - [NASWatchdog](NASWatchdog/README.md): separately maintained Pi/NAS monitoring and recovery component.
 
 ## Features
 
-Selected albums, all eligible timeline photos or photos containing people; complete inventory pagination, fixed/shuffle/Smart Rotation, transitions, companion photos, motion and frames, persistent offline photo cache, recovery and diagnostics. Optional automatic muted video uses a separate Pi VideoPrep service. Spotify music uses the native TV app. Startup volume has one non-raising maximum with guarded HDMI ARC/CEC handling. See the [current architecture](docs/architecture/CURRENT_ARCHITECTURE.md) and [release record](docs/testing/R6_R10_51_RELEASE.md).
+Selected albums, all eligible timeline photos or photos containing people; complete inventory pagination, fixed/shuffle/Smart Rotation, transitions, companion photos, motion and frames, persistent offline photo cache, recovery and diagnostics. Optional automatic muted video uses a separate Pi VideoPrep service. Spotify music uses the native TV app. Startup volume is a bounded best-effort reduction to one non-raising maximum: it accepts downward HDMI ARC/CEC feedback, shows a transient target/current overlay, and never withholds photos, video or Spotify playback. See the [current architecture](docs/architecture/CURRENT_ARCHITECTURE.md) and [release record](docs/testing/R6_R12_53_RELEASE.md).
 
 ## Build on Windows
 

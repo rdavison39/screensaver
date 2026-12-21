@@ -1,6 +1,6 @@
 # Current ScreenSaver architecture
 
-**Reading guide:** The current installed application is R6-R10, `2.10.1-r6-r10` / 51. The consolidated section at the end describes its release architecture. Earlier sections are historical milestones and may describe superseded behavior. See the [release record](../testing/R6_R10_51_RELEASE.md).
+**Reading guide:** The current installed and owner-accepted application is R6-R12, `2.10.2-r6-r12` / 53. The consolidated section at the end describes its release architecture. Earlier sections are historical milestones and may describe superseded behavior. See the [release record](../testing/R6_R12_53_RELEASE.md).
 
 ## Sprint 3 Build 002
 
@@ -181,3 +181,47 @@ R6-R10 corrects the cycle-tail stall: measured short/incompatible assets enter a
 The single startup-volume setting is an actual TV/AVR index maximum (default 35), not a percentage. At dream start the target is `min(current, configured maximum)`; mute and lower volume are preserved. With HDMI ARC/CEC system audio, the controller verifies the exact first one-step CEC response, then lowers in guarded spaced steps and checks the settled result before automatic music/video starts. Ambiguous manual/external changes abort further lowering. Restoration is guarded and remains a separate physical acceptance item. Spotify music uses the native TV app, saved account/playlist state and separate playback controls; photos can continue when music is unavailable. The video track remains muted.
 
 See [release evidence and limitations](../testing/R6_R10_51_RELEASE.md), [approved R6-R10 recovery requirements](../requirements/SPRINT_010_BUILD_001_R6_R10.md) and [VideoPrep contract](../../VideoPrep/README.md).
+
+## R6-R11 (52) diagnostic architecture
+
+R6-R11 adds read-only diagnostics without changing media selection or rotation algorithms. `RotationDiagnostics` (pure) and `RotationDiagnosticsReader` (Android) read the existing `photo_inventory.db`, `smart_rotation.db`, `photo_rotation.db` (SQLITE_OPEN_READONLY) and `video_rotation_v3` preferences without writes, preference edits, migrations or `PhotoCache.acquire()`, overlay live `RotationStats` when present, and format photo/video rotation rows for the existing System Health Media rotation pane, an Immich summary and the diagnostic report. `RecentMediaHistoryStore` keeps an append-only NDJSON ring of the last 500 presentations (7 days, 256 KB cap, atomic compaction) plus a separate small atomic cumulative-stats file (`recent-media-stats.json`) so repeat statistics remain meaningful after entries expire; `MediaDiagnostics` writes it best-effort on one daemon thread from existing presentation callbacks (`recordSmart`, `recordDisplayed`, `showRemembered`, `recordVideoPresentation`). `SmartDisplay.previouslyExposed` and read-only `ShuffleRotation`/`VideoSpanStore` accessors supply classification evidence without altering rotation state. `StartupMusicStore` / `StartupMusicRecorder` keep 20 music-startup sessions (24 KB, 30 days) with an immutable original result and separate later-recovery fields, written from `MyDreamService` (dream attach, gate resolution, end) and `SpotifyMusicSession` (attempt phases, verification observations, recovery). System Health shows selected-session startup fields, recent startups, recent media history rows with local-cached photo thumbnails (120x80 dp) and scan/selection; the diagnostic export appends music-startup, photo/video rotation and recent-media sections. `tools/diagnostics/Get-ScreenSaverDiagnostics.ps1` is a read-only ADB retrieval script with a strict file whitelist, automatic report saving, clipboard copy and green completion. No visual-similarity or video-fingerprint processing exists. Video history recording is centralized in the production `VideoPresentationHistory` coordinator used by `MyDreamService`: it captures pre-presentation evidence at threshold, records the actual committed rotation cycle after `videoSpanStore.present` accepts a reservation, and emits one terminal entry for automatic, forced, history-replay and test presentations (nonautomatic entries are uncounted). `RecentMediaHistoryStore` reads a valid NDJSON backup (`.bak`/`.bak2`/`.tmp` candidate) after interrupted compaction and restores the target before appending; missing cumulative statistics with any retained history evidence render Unknown rather than complete zero. See [R6-R11 requirements](../requirements/SPRINT_011_BUILD_001_R6_R11.md), [traceability](../testing/SPRINT_011_BUILD_001_R6_R11_TRACEABILITY.md) and [second replacement corrections](../testing/R6_R11_52_REPLACEMENT2_CORRECTIONS.md).
+
+## R6-R12 (53) final release architecture
+
+R6-R12 keeps the R6-R10 media/rotation architecture and the R6-R11 diagnostic layer unchanged and
+replaces only the startup-volume contract and its rendering. The installed release is
+`2.10.2-r6-r12` / 53; see the [release record](../testing/R6_R12_53_RELEASE.md).
+
+**Best-effort startup volume.** `StartupVolumeFlow` and `StartupVolumeController` still compute the
+dream-start target as `min(current, configured maximum)` (default 35 actual TV/AVR steps) and never
+raise volume. Mute, deadline, no-progress, audio-ownership, lifecycle and guarded exit restoration
+are preserved. The controller lowers in guarded, spaced steps; any downward HDMI-CEC feedback,
+including a larger decrease than the requested step, is now accepted and lowering continues from the
+observed index instead of aborting as an unexpected decrease. Reaching the deadline or failing the
+attempt is a recorded terminal outcome (`ABORTED_TIMEOUT`, `ABORTED_UNEXPECTED`, `ABORTED_NO_PROGRESS`,
+`ABORTED_MANUAL`, `ABORTED_MUTE`, `ABORTED_LIMIT`, `ABORTED_OWNERSHIP`, `ABORTED_STOPPED`), not a fatal
+error, and the settled index can remain above the target; the owner accepted that residual.
+
+**Transient overlay.** `StartupVolumeOverlay` draws the speaker icon, the target on the left, the live
+current index on the right, a left arrow and a range-correct meter while a reduction is in progress.
+It updates from actual receiver feedback and is dismissed on every terminal outcome; it is not shown
+when no reduction is needed. The overlay is display-only and does not hold the playback path.
+
+**Playback independence.** The former strict volume gate that withheld automatic Spotify and video no
+longer blocks playback. Photos start immediately, video discovery/preparation/presentation does not
+depend on the volume outcome, and Spotify starts after the bounded volume attempt regardless of
+success while keeping its configuration and lifecycle safeguards. `gateReleased` and `gateReason` are
+still recorded in the startup history so a failed attempt remains an acceptance failure even when
+playback proceeds.
+
+**Diagnostics and acceptance tooling.** The R6-R11 bounded history (`no_backup/startup-music-history.json`,
+`no_backup/recent-media-history.ndjson`, `no_backup/recent-media-stats.json`), System Health panes,
+sanitized export and `tools/diagnostics/Get-ScreenSaverDiagnostics.ps1` are unchanged; startup
+sessions now record the R6-R12 volume outcome, settled index, step count, receiver-override flag,
+duration, gate release and reason. `tools/diagnostics/Start-ScreenSaverPhysicalAcceptance.ps1`
+version 2.1-r6-r12 runs three natural five-minute idle startups with fail-fast reporting, checks the
+overlay, and monitors two hours only after qualification; Phase 4 validates the `2.10.2-r6-r12`
+System Health header and Phase 3 measures deltas from a post-qualification baseline.
+
+See [R6-R12 requirements](../requirements/SPRINT_012_BUILD_001_R6_R12.md), [acceptance record](../testing/SPRINT_012_BUILD_001_R6_R12_ACCEPTANCE.md), [acceptance-script correction](../testing/R6_R12_53_ACCEPTANCE_SCRIPT_CORRECTION.md) and the [defect register](../investigations/SPRINT_010_DEFECT_REGISTER.md).
+

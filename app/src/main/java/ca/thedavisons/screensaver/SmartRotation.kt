@@ -81,7 +81,8 @@ internal data class SmartChoice(val photo: SmartPhoto, val virtual: Double, val 
     val frequencyOverride: Boolean, val nextCycle: Boolean = false)
 internal data class SmartDisplay(val sequence: Long, val offline: Boolean, val paired: Boolean?,
     val eventOverride: Boolean, val frequencyOverride: Boolean, val duplicateGap: Long?,
-    val cycle: Int = 1, val cycleStart: Long = 0L, val offlineRepeat: Boolean = false, val prematureRepeat: Boolean = false)
+    val cycle: Int = 1, val cycleStart: Long = 0L, val offlineRepeat: Boolean = false, val prematureRepeat: Boolean = false,
+    val previouslyExposed: Boolean = false)
 
 internal class SmartRotation(photos: List<SmartPhoto>, initial: Map<String,Long> = emptyMap(),
     recent: List<Pair<Long,String>> = emptyList(), initialSequence: Long = 0, seed: Int = 1,
@@ -212,6 +213,7 @@ internal class SmartRotation(photos: List<SmartPhoto>, initial: Map<String,Long>
             cycle=if(cycle<Int.MAX_VALUE) cycle+1 else 1
         }
         val repeated=!cycleSeen.add(choice.photo.id)
+        val previouslyExposed=last.containsKey(choice.photo.id)
         if(!repeated) freshByParent[p.key]=(freshByParent.getValue(p.key)-1).coerceAtLeast(0)
         sequence++
         val gap=choice.photo.duplicate?.let { duplicates.put(it,sequence)?.let { previous -> sequence-previous } }
@@ -226,6 +228,6 @@ internal class SmartRotation(photos: List<SmartPhoto>, initial: Map<String,Long>
         schedule.add(p)
         aging.add(p)
         return SmartDisplay(sequence,offline,primary?.let { assets[it]?.event!=p.key },choice.eventOverride,
-            choice.frequencyOverride,gap,cycle,cycleStart,offline && repeated,!offline && repeated)
+            choice.frequencyOverride,gap,cycle,cycleStart,offline && repeated,!offline && repeated,previouslyExposed)
     }
 }

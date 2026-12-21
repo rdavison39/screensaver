@@ -474,10 +474,10 @@ class R6R10VideoRecoveryTest {
         assertTrue(h.store.incompatible("auto-tail", wall + 1))
     }
 
-    @Test fun startupPlaybackGateAllowsAutomaticVideoOnlyAfterSafeResolution() {
+    @Test fun startupAudioWaitsForVolumeAttemptButVideoDoesNotDependOnItsOutcome() {
         val gate = StartupAudioGate()
         assertTrue(gate.isPending())
-        assertFalse(gate.allowsPresentation())
+        assertTrue(gate.allowsPresentation())
         assertFalse(gate.allowsAutomaticAudio())
         assertNull(gate.diagnosticMessage())
         gate.resolve(StartupVolumeResult(StartupVolumeOutcome.COMPLETE, 50, 35, 35, 35, 14, 10_000L,
@@ -488,16 +488,16 @@ class R6R10VideoRecoveryTest {
         assertNull(gate.diagnosticMessage())
 
         val denied = StartupVolumeResult(StartupVolumeOutcome.ABORTED_UNEXPECTED, 50, 35, 35, 50, 1, 700L,
-            false, false, "Startup volume remains above the configured maximum 35 (current 50); automatic music and video playback skipped.")
+            false, false, "Startup volume remains above the configured maximum 35 (current 50); playback continues.")
         gate.reset()
         assertTrue(gate.isPending())
-        assertFalse(gate.allowsPresentation())
+        assertTrue(gate.allowsPresentation())
         assertFalse(gate.allowsAutomaticAudio())
         gate.resolve(denied)
         assertTrue(gate.allowsPresentation())
-        assertFalse(gate.allowsAutomaticAudio())
+        assertTrue(gate.allowsAutomaticAudio())
         assertNotNull(gate.diagnosticMessage())
-        assertTrue(gate.diagnosticMessage()!!.contains("automatic music and video playback skipped"))
+        assertTrue(gate.diagnosticMessage()!!.contains("playback continues"))
     }
 
     @Test fun rotationHistoryRoundTripsAcrossFailureMarksAndRestarts() {

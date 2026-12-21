@@ -1,6 +1,7 @@
 package ca.thedavisons.screensaver
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -10,6 +11,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -22,6 +24,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
+
+private const val RECENT_UI_LIMIT = 25
 
 private enum class HealthComponent(val key: String, val label: String, val icon: String,
                                    val impact: String, val action: String) {
@@ -199,6 +203,9 @@ internal fun createSystemHealth(
     var rotationDataScope: String? = null
     var rotationVideoDataScope: String? = null
     var rotationJob: Job? = null
+    var rotationView: RotationDiagnosticsView? = null
+    var rotationRecentSelected = 0
+    val thumbnailCache = mutableMapOf<String, Bitmap?>()
     lateinit var rotationButton: Button
     var job: Job? = null
     var checked: Long? = null
@@ -240,6 +247,9 @@ internal fun createSystemHealth(
                 if (rotation != null) putAll(rotation.detail(clock()))
                 else put("Video rotation",if (scope == null) "Video rotation is not configured for this source."
                     else "Unknown · no video inventory from this scope in the current process.")
+                val rotationSnapshot=rotationView
+                if (rotationSnapshot != null) putAll(RotationDiagnostics.summaryFields(rotationSnapshot.snapshot,rotationSnapshot.stats))
+                else put("Rotation diagnostics","Unknown - Refresh to read photo, video and recent-media diagnostics")
                 put("Supporting services","Authorized observations")
                 for ((key,label) in listOf("immich_server" to "Server container","immich_machine_learning" to "Machine learning",
                     "immich_redis" to "Redis","immich_postgres" to "PostgreSQL")) put(label,connectionFields(key))
@@ -257,6 +267,12 @@ internal fun createSystemHealth(
                 val evidence = SpotifyAudio.healthEvidence(context)
                 put("Playback observation",evidence[SpotifySignal.PLAYBACK]?.detail(clock()) ?: "No current player measurement")
                 put("Track controls",evidence[SpotifySignal.CONTROLS]?.detail(clock()) ?: "No track control observed")
+                val startupSessions=runCatching { MediaDiagnostics.startupStore(context).read() }.getOrElse { emptyList() }
+                StartupMusicDiagnostics.fields(startupSessions,0).forEach { (k,v) ->
+                    put(if (k=="Selected music startup") k else "Music startup · $k",v)
+                }
+                put("Music startup · Recent startups",if (startupSessions.isEmpty()) "No startup records retained yet."
+                    else startupSessions.take(5).joinToString("\n") { "• " + StartupMusicDiagnostics.compactLine(it) })
             }
             HealthComponent.STORAGE -> {
                 putAll(reading.fields)
@@ -269,6 +285,78 @@ internal fun createSystemHealth(
         put("Last success",format(history.lastSuccess))
         reading.observedAt?.let { put("Observed at",format(it)) }
         history.lastError?.takeIf { it!=reading.detail }?.let { put("Recent issue",it) }
+    }
+
+    fun fmtMs(ms: Long?) = if (ms==null) "Unavailable" else String.format(java.util.Locale.ROOT,"%.1f s",ms/1000.0)
+    fun diagnosticThumbnail(entry: RecentMediaEntry): Bitmap? {
+        return thumbnailCache["${entry.scope}:${entry.assetId}"]
+    }
+    fun recentRow(entry: RecentMediaEntry, index: Int, onSelect: () -> Unit): LinearLayout {
+        val row=LinearLayout(context).apply {
+            orientation=LinearLayout.HORIZONTAL
+            id=View.generateViewId()
+            isFocusable=true
+            background=markFocus()
+            setPadding(dp(4),dp(5),dp(4),dp(5))
+            gravity=Gravity.CENTER_VERTICAL
+            setOnClickListener { onSelect() }
+        }
+        val thumbParams=LinearLayout.LayoutParams(dp(120),dp(80)).apply { marginEnd=dp(10) }
+        val bitmap=diagnosticThumbnail(entry)
+        if (bitmap!=null) {
+            val image=ImageView(context).apply {
+                setImageBitmap(bitmap)
+                scaleType=ImageView.ScaleType.CENTER_CROP
+                contentDescription="Local cached preview of ${RecentMediaDiagnostics.mediaLabel(entry)}"
+                importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                background=shape(0xff1d2838.toInt())
+            }
+            row.addView(image,thumbParams)
+        } else {
+            val placeholder=TextView(context).apply {
+                text=if (entry.kind==MediaKind.VIDEO) "▶" else "?"
+                textSize=26f; gravity=Gravity.CENTER
+                setTextColor(0xffb0bdd0.toInt())
+                background=shape(0xff1d2838.toInt())
+                importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            row.addView(placeholder,thumbParams)
+        }
+        val column=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
+        column.addView(TextView(context).apply {
+            tag="tv-label"; text="${index+1}. ${RecentMediaDiagnostics.mediaLabel(entry)} · ${format(entry.at)}"
+            textSize=15f; setTypeface(null,Typeface.BOLD); setTextColor(0xffedf3ff.toInt()); maxLines=2
+        })
+        val cycle=entry.cycle?.let { " · cycle $it" } ?: ""
+        column.addView(TextView(context).apply {
+            tag="tv-label"; text="${entry.mode.label} · ${if (entry.counted) "counted in rotation" else "not counted"}$cycle"
+            textSize=12.5f; setTextColor(0xffa9b7cd.toInt()); maxLines=2
+        })
+        val clsColor=when {
+            RecentMediaDiagnostics.isSameCycleRepeat(entry) -> 0xfff4c76a.toInt()
+            RecentMediaDiagnostics.isCrossCycleRepeat(entry) -> 0xff93c5fd.toInt()
+            RecentMediaDiagnostics.isRepeatedFootage(entry) -> 0xfff4c76a.toInt()
+            else -> 0xff75d9a4.toInt()
+        }
+        val detail=StringBuilder(RecentMediaDiagnostics.classificationLabel(entry))
+        if (entry.kind==MediaKind.VIDEO) {
+            entry.segmentStartMs?.let { start -> detail.append(" · segment ").append(fmtMs(start)).append(" to ").append(fmtMs(entry.segmentEndMs)) }
+            entry.overlapMs?.let { detail.append(" · overlap ").append(fmtMs(it)) }
+        }
+        column.addView(TextView(context).apply {
+            tag="tv-label"; text=detail.toString(); textSize=12.5f; setTextColor(clsColor); maxLines=3
+        })
+        val prior=when {
+            entry.previousAt!=null -> "Previous: ${format(entry.previousAt)}" + (entry.previousCycle?.let { " · cycle $it" } ?: "") +
+                (if (entry.previousCount>0) " · ${entry.previousCount} earlier retained" else "")
+            entry.previousCount>0 -> "${entry.previousCount} earlier retained"
+            else -> "Not in retained history (7-day / 500-entry window)"
+        }
+        column.addView(TextView(context).apply {
+            tag="tv-label"; text=prior; textSize=12f; setTextColor(0xffa9b7cd.toInt()); maxLines=2
+        })
+        row.addView(column,LinearLayout.LayoutParams(0,-2,1f))
+        return row
     }
 
     fun presentDetails() {
@@ -285,22 +373,21 @@ internal fun createSystemHealth(
             return
         }
         val rows=if(rotationMode) {
-            val config=ImmichSettingsStore.discoveryConfig(context)
-            val videoScope=videoScopeFor(config,VideoSettings.read(context))
-            val live=videoScope?.let { videoScopeIdentity(it) }?.let { key ->
-                VideoRotationDiagnostics.latest?.takeIf { it.scopeIdentity==key }
-            }
+            val view=rotationView
             linkedMapOf<String,String>().apply {
-                put("Photo rotation",config.source.label)
-                if(rotationDataScope==config.shuffleScope() && rotationPhotoFields.isNotEmpty()) putAll(rotationPhotoFields)
-                else put("Photo progress",if(rotationLoading) "Reading saved history…" else "Unknown · refresh to read history")
-                put("Video rotation",videoScope?.let { if(it.peopleOnly) "People" else "Selected video source" } ?: "Disabled")
-                if(live!=null) putAll(live.detail(clock()))
-                else {
-                    put("Video progress","Unknown · no current verified inventory in this process")
-                    if(videoScope!=null && rotationVideoDataScope==videoScopeIdentity(videoScope)) putAll(rotationSavedVideoFields)
+                if(view!=null) {
+                    putAll(view.photoFields)
+                    putAll(view.videoFields)
+                } else {
+                    put("Photo rotation",if(rotationLoading) "Reading saved rotation diagnostics…" else "Unknown - refresh to read rotation diagnostics")
+                    put("Video rotation",if(rotationLoading) "Reading saved rotation diagnostics…" else "Unknown - refresh to read rotation diagnostics")
                 }
-                put("How to interpret","Only successfully presented assets consume cycle progress. Manual replay is separate. An unavailable video is deferred and photos continue. Counts begin at R5; previous history is retained.")
+                put("Recent media history",when {
+                    view==null -> if(rotationLoading) "Reading saved recent history…" else "Unknown - refresh to read recent media history"
+                    view.recent.isEmpty() -> "No recent presentations recorded yet."
+                    else -> "${view.recent.size} presentation(s) retained (500-entry / 7-day limit); latest ${minOf(view.recent.size, RECENT_UI_LIMIT)} shown below"
+                })
+                put("How to read this","Only successfully presented assets consume cycle progress. Manual history replay is separate. Unavailable values are never estimated. Counts labelled since R5 use Smart Rotation accounting; R6-R11 classified counters use their own accounting period.")
             }
         } else fields(requireNotNull(chosen))
         rows.forEach { (name,value) ->
@@ -324,6 +411,10 @@ internal fun createSystemHealth(
                     rotationMode && (name.startsWith("Photo rotation · cycle") || name=="Rotation progress" || name=="Successfully played") -> 0xff75d9a4.toInt()
                     rotationMode && name=="Deferred / skipped" -> 0xfff4c76a.toInt()
                     rotationMode && name=="Failed" && value!="0" -> 0xfff58b8b.toInt()
+                    rotationMode && (name.startsWith("Unexpected automatic same-cycle") || name.startsWith("Unexpected same-cycle") || name.startsWith("Repeated video assets") || name.startsWith("Repeated footage")) &&
+                        !value.startsWith("0 ") && !value.startsWith("Unavailable") -> 0xfff4c76a.toInt()
+                    rotationMode && name.startsWith("Cross-cycle repeats") -> 0xff93c5fd.toInt()
+                    rotationMode && (value.startsWith("Unavailable") || value.startsWith("Unknown")) -> 0xffb0bdd0.toInt()
                     else -> 0xffedf3ff.toInt()
                 })
                 row.addView(this,LinearLayout.LayoutParams(0,-2,.61f))
@@ -338,6 +429,43 @@ internal fun createSystemHealth(
             }
         }
         if(rotationMode) {
+            val view=rotationView
+            if (view!=null && view.recent.isNotEmpty()) {
+                if (rotationRecentSelected>=minOf(view.recent.size,RECENT_UI_LIMIT)) rotationRecentSelected=0
+                val listHeading=TextView(context).apply {
+                    tag="tv-label"; text="Recent media history - select a presentation"
+                    textSize=14f; setTypeface(null,Typeface.BOLD); setTextColor(0xff9ce3ba.toInt()); setPadding(dp(4),dp(12),dp(4),dp(4))
+                }
+                details.addView(listHeading)
+                val limit=minOf(view.recent.size,RECENT_UI_LIMIT)
+                for (i in 0 until limit) {
+                    val entry=view.recent[i]
+                    val row=recentRow(entry,i) { rotationRecentSelected=i; presentDetails() }
+                    if (i==rotationRecentSelected) row.isSelected=true
+                    details.addView(row,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(4) })
+                }
+                val selectedTitle=TextView(context).apply {
+                    tag="tv-label"; text="Selected presentation"
+                    textSize=14f; setTypeface(null,Typeface.BOLD); setTextColor(0xff9ce3ba.toInt()); setPadding(dp(4),dp(12),dp(4),dp(4))
+                }
+                details.addView(selectedTitle)
+                RecentMediaDiagnostics.fields(view.recent,rotationRecentSelected.coerceIn(0,view.recent.lastIndex)).forEach { (name,value) ->
+                    val row=LinearLayout(context).apply {
+                        orientation=LinearLayout.HORIZONTAL; id=View.generateViewId(); isFocusable=true
+                        background=markFocus(); setPadding(dp(4),dp(3),dp(4),dp(3))
+                    }
+                    TextView(context).apply {
+                        tag="tv-label"; text=name; textSize=13f; setTextColor(0xffa9b7cd.toInt()); maxLines=3
+                        row.addView(this,LinearLayout.LayoutParams(0,-2,.39f))
+                    }
+                    TextView(context).apply {
+                        tag="tv-label"; text=value; textSize=13.5f; maxLines=4
+                        setTextColor(if (value.startsWith("Unavailable")||value.startsWith("Unknown")) 0xffb0bdd0.toInt() else 0xffedf3ff.toInt())
+                        row.addView(this,LinearLayout.LayoutParams(0,-2,.61f))
+                    }
+                    details.addView(row,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(2) })
+                }
+            }
             details.getChildAt(0)?.let { rotationButton.nextFocusDownId=it.id }
         }
         if (same && old >= 0) details.getChildAt(old)?.requestFocus()
@@ -352,29 +480,29 @@ internal fun createSystemHealth(
         rotationLoading=true
         rotationJob=scope.launch {
             try {
-                val result=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    SmartPlaybackWriter.flush()
-                    val inventory=ca.thedavisons.screensaver.immich.InventoryDatabase(context).use { it.read(config) }
-                    val photo=if(config.smart && source!=null && inventory!=null) SmartStore(context).use { store ->
-                        store.cycleDetails(source,inventory.ids.toHashSet()) + ("Photo inventory last confirmed" to format(inventory.savedAt))
-                    } else if(config.shuffle && source!=null && inventory!=null) ShuffleDatabase(context).use { store ->
-                        val progress=store.progress(source).read()
-                        PhotoCycleProgress(inventory.ids.size,inventory.ids.count { it in progress.used },progress.cycle).detail() +
-                            ("Photo inventory last confirmed" to format(inventory.savedAt))
-                    } else mapOf("Photo progress" to "Unknown · fixed order or inventory unavailable")
-                    val videos=videoScope?.let { current -> VideoSpanStore(context).let { store ->
-                        store.activate(current); store.opportunityCounts().detail(store.opportunityPending())
-                    } }.orEmpty()
-                    photo to videos
+                val loaded=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { MediaDiagnostics.flush() }
+                    val view=RotationDiagnosticsReader.load(context,config,videoScope)
+                    val thumbs=view.recent.take(RECENT_UI_LIMIT).mapNotNull { entry ->
+                        RotationDiagnosticsReader.thumbnailFile(context,entry)?.let { file ->
+                            "${entry.scope}:${entry.assetId}" to RotationDiagnosticsReader.decodeThumbnail(file,dp(120),dp(80))
+                        }
+                    }.toMap()
+                    view to thumbs
                 }
+                val view=loaded.first
                 if(ImmichSettingsStore.discoveryConfig(context).shuffleScope()==source &&
                     videoScopeFor(ImmichSettingsStore.discoveryConfig(context),VideoSettings.read(context))==videoScope) {
+                    thumbnailCache.clear(); thumbnailCache.putAll(loaded.second)
+                    rotationView=view
                     rotationDataScope=source; rotationVideoDataScope=videoScope?.let(::videoScopeIdentity)
-                    rotationPhotoFields=result.first; rotationSavedVideoFields=result.second
+                    rotationPhotoFields=view.photoFields; rotationSavedVideoFields=view.videoFields
+                    if (rotationRecentSelected>=view.recent.size) rotationRecentSelected=0
                 }
             } catch(e: CancellationException) { throw e }
             catch(_: Exception) {
-                rotationDataScope=source; rotationPhotoFields=mapOf("Photo progress" to "Unknown · history could not be read")
+                rotationView=null
+                rotationDataScope=source; rotationPhotoFields=mapOf("Photo rotation" to "Unknown - rotation diagnostics could not be read")
                 rotationSavedVideoFields=emptyMap(); rotationVideoDataScope=null
             } finally { rotationLoading=false; if(rotationMode) presentDetails() }
         }
@@ -424,6 +552,16 @@ internal fun createSystemHealth(
                     coroutineScope {
                         launch { observe("tv_immich",immichHealth(context)); redraw() }
                         launch { observe("spotify",spotifyHealth(context)); redraw() }
+                        launch {
+                            val view=runCatching {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    MediaDiagnostics.flush()
+                                    val config=ImmichSettingsStore.discoveryConfig(context)
+                                    RotationDiagnosticsReader.load(context,config,videoScopeFor(config,VideoSettings.read(context)))
+                                }
+                            }.getOrNull()
+                            if (view!=null) { rotationView=view; redraw() }
+                        }
                         launch {
                             val readings = if (prep == null) preparationReadings(false,false,null,null)
                             else try { preparationReadings(true,prep.endpoint.isHttps,VideoPrepClient(context,prep).status(auth?.apiKey),null) }

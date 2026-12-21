@@ -70,6 +70,17 @@ internal object DiagnosticReport {
             }
             if (state.events.isNotEmpty()) appendLine("Recent connection events: ${state.events.joinToString(" → ")}")
             if (state.errors.isNotEmpty()) appendLine("Recent application errors: ${state.errors.joinToString(" / ")}")
+            runCatching { MediaDiagnostics.flush() }
+            appendLine()
+            runCatching {
+                appendLine(StartupMusicDiagnostics.exportLines(MediaDiagnostics.startupStore(context).read()).joinToString("\n"))
+            }.onFailure { appendLine("Music startup diagnostics unavailable.") }
+            appendLine()
+            runCatching {
+                val videoScope = videoScopeFor(config, VideoSettings.read(context))
+                val view = RotationDiagnosticsReader.load(context, config, videoScope)
+                appendLine(RotationDiagnostics.exportLines(view.snapshot, view.stats, view.recent, view.capturedAt).joinToString("\n"))
+            }.onFailure { appendLine("Rotation diagnostics unavailable.") }
         }.trimEnd()
         Snapshot(inventory, details)
     }

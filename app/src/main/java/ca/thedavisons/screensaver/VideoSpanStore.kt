@@ -19,6 +19,9 @@ internal fun videoScopeIdentity(scope: VideoScope) = videoRotationDigest(listOf(
     videoLibraryIdentity(scope),if (scope.peopleOnly) "people" else "standalone",
     if (scope.albums == null) "all" else "albums")+scope.albums.orEmpty().sorted())
 
+/** Library digest reused by read-only diagnostics without activating or mutating rotation state. */
+internal fun videoLibraryKey(scope: VideoScope): String = videoLibraryIdentity(scope)
+
 private fun videoRotationDigest(fields: List<String>): String {
     val digest = MessageDigest.getInstance("SHA-256")
     fields.forEach {
@@ -36,7 +39,7 @@ private fun videoRotationDigest(fields: List<String>): String {
 }
 
 /** V1 recorded intended ranges before playback. Keep its data separate from measured V3 evidence. */
-internal class VideoSpanStore(private val prefs: SharedPreferences) {
+internal class VideoSpanStore(private val prefs: SharedPreferences) : VideoHistorySource {
     constructor(context: Context) : this(context.getSharedPreferences("video_rotation_v3", Context.MODE_PRIVATE))
     private var scopeKey: String? = null
     private var libraryKey: String? = null
@@ -76,6 +79,13 @@ internal class VideoSpanStore(private val prefs: SharedPreferences) {
     }
 
     fun rotation() = current
+
+    /** Read-only helpers for presentation classification and diagnostics; never writes or alters rotation. */
+    fun keyFor(id: String): String? = libraryKey?.let { videoRotationDigest(listOf(it, id)) }
+    override fun hasSeen(assetId: String): Boolean = keyFor(assetId)?.let { it in current.seen } == true
+    override fun hasRecent(assetId: String): Boolean = keyFor(assetId)?.let { it in current.recent } == true
+    override fun footageFor(assetId: String): List<SourceSpan> = keyFor(assetId)?.let { views[it] } ?: emptyList()
+    override fun rotationCycle(): Int = current.cycle
 
     fun recheckCompatibility(serviceVersion: String) {
         val library = libraryKey ?: return

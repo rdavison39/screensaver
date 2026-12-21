@@ -27,6 +27,10 @@ internal class ShuffleRotation(
     private var cycle = saved.cycle
 
     fun diagnostics(): String = "event=shuffle_progress cycle=$cycle eligible=${eligible.size} used=${used.count { it in eligible }} remaining=${remaining.size} reserved=${reserved.count { it !in used }}"
+    /** Read-only view of the current cycle number for diagnostics; never alters rotation. */
+    val cycleNumber: Int get() = cycle
+    /** Read-only current membership check for diagnostics; never alters rotation. */
+    fun cycleUsed(asset: String): Boolean = asset in used
 
     fun reconcile(ids: Collection<String>) {
         val replacement = ids.toSet()

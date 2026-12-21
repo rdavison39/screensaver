@@ -64,7 +64,7 @@ class StartupVolumeControllerTest {
             val port = FakePort(initial)
             val scheduler = FakeScheduler()
             assertTrue(controller(port, scheduler).prepare())
-            scheduler.advance(700L)
+            scheduler.advance(1_400L)
             assertEquals("initial=$initial", expected, port.level)
             val summary = port.reports.first { it.startsWith("Prepared:") }
             assertTrue(summary.contains("target=$expected"))

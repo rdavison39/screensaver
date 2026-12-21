@@ -137,6 +137,28 @@ class R6R9CecVolumeTest {
         override fun report(message: String) { reports.add(message) }
     }
 
+    /** Exact DEF-029 trace: request 35 from 50, receiver reports 42; request 41, receiver reports 40. */
+    private class Def029Port(private val scheduler: TestScheduler) : StartupVolumePort {
+        var level = 50
+        var calls = 0
+        val reports = mutableListOf<String>()
+        override fun current() = level
+        override fun muted() = false
+        override fun max() = 100
+        override fun min() = 0
+        override fun isVolumeFixed() = false
+        override fun setVolume(value: Int) {
+            calls++
+            val previous = level
+            level = value
+            val feedback = if (calls == 1) 42 else if (value > previous) value else (value - 1).coerceAtLeast(0)
+            scheduler.postDelayed(300L) { level = feedback }
+        }
+        override fun mute() = Unit
+        override fun readPolicy() = StartupVolumePolicy(35)
+        override fun report(message: String) { reports.add(message) }
+    }
+
     private fun result(
         outcome: StartupVolumeOutcome = StartupVolumeOutcome.COMPLETE,
         allow: Boolean = true,
@@ -153,16 +175,43 @@ class R6R9CecVolumeTest {
         assertTrue(controller.prepare { results.add(it) })
         assertEquals(35, port.level)
         assertEquals(0, results.size)
-        scheduler.advance(700L)
+        scheduler.advance(1_400L)
         val result = results.single()
         assertEquals(StartupVolumeOutcome.COMPLETE, result.outcome)
         assertTrue(result.success)
         assertTrue(result.allowAutomaticAudio)
         assertFalse(result.receiverOverride)
         assertEquals(0, result.steps)
-        assertEquals(700L, result.durationMs)
+        assertEquals(1_400L, result.durationMs)
         assertTrue(port.reports.any { it.startsWith("Settled:") && it.contains("actual=35") })
         assertTrue(port.reports.any { it.startsWith("Prepared:") })
+    }
+
+    @Test fun def029ExtraDownwardCecFeedbackConvergesAndUpdatesOverlay() {
+        val scheduler = TestScheduler()
+        val port = Def029Port(scheduler)
+        val updates = mutableListOf<StartupVolumeProgress?>()
+        val controller = SpotifyVolumeController(port, StartupVolumeOwnership(), scheduler) { updates.add(it) }
+        val results = mutableListOf<StartupVolumeResult>()
+        assertTrue(controller.prepare { results.add(it) })
+        assertEquals(50, updates.first()!!.current)
+        assertEquals(35, updates.first()!!.target)
+        scheduler.advance(700L)
+        assertTrue(updates.any { it?.current == 42 })
+        assertTrue(port.reports.any { it.startsWith("Step: index=1 target=41") })
+        scheduler.advance(10_000L)
+        val result = results.single()
+        assertEquals(StartupVolumeOutcome.COMPLETE, result.outcome)
+        assertTrue(result.settled <= 35)
+        assertTrue(result.allowAutomaticAudio)
+        assertEquals(40, updates.first { it?.current == 40 }!!.current)
+        assertNull(updates.last())
+        val gate = StartupAudioGate()
+        gate.resolve(result)
+        assertTrue(gate.allowsAutomaticAudio())
+        controller.restore(safe = true)
+        scheduler.advance(12_000L)
+        assertEquals(50, port.level)
     }
 
     @Test fun cecSingleStepOverrideConvergesReliablyFrom50To35() {
@@ -214,7 +263,7 @@ class R6R9CecVolumeTest {
         val controller = SpotifyVolumeController(port, StartupVolumeOwnership(), scheduler)
         val results = mutableListOf<StartupVolumeResult>()
         assertTrue(controller.prepare { results.add(it) })
-        scheduler.advance(700L)
+        scheduler.advance(1_400L)
         val result = results.single()
         assertEquals(StartupVolumeOutcome.COMPLETE, result.outcome)
         assertEquals(25, port.level)
@@ -222,6 +271,25 @@ class R6R9CecVolumeTest {
         assertEquals(0, port.setCalls)
         assertTrue(result.allowAutomaticAudio)
         assertTrue(port.reports.any { it.startsWith("No reduction required:") })
+    }
+
+    @Test fun volumeAtMaximumDoesNotIssueAnUpwardOrRedundantCommand() {
+        val port = PlainPort(35)
+        val scheduler = TestScheduler()
+        val overlay = mutableListOf<StartupVolumeProgress?>()
+        val controller = SpotifyVolumeController(port, StartupVolumeOwnership(), scheduler) { overlay.add(it) }
+        val results = mutableListOf<StartupVolumeResult>()
+        assertTrue(controller.prepare { results.add(it) })
+        scheduler.advance(1_400L)
+        assertEquals(35, results.single().settled)
+        assertEquals(0, port.setCalls)
+        assertTrue(overlay.none { it != null })
+    }
+
+    @Test fun progressUsesActualDeviceRange() {
+        val progress = StartupVolumeProgress(10, 50, 35, 42)
+        assertEquals(0.625f, progress.targetFraction, 0.0001f)
+        assertEquals(0.8f, progress.currentFraction, 0.0001f)
     }
 
     @Test fun mutedStartupIsPreservedAndAllowsPlayback() {
@@ -240,55 +308,41 @@ class R6R9CecVolumeTest {
         assertTrue(port.reports.any { it.contains("Mute preserved: startup limit not applied") })
     }
 
-    @Test fun partialDecreaseDuringInitialWaitIsAmbiguousAndAborts() {
+    @Test fun partialDecreaseDuringInitialWaitContinuesReduction() {
         val scheduler = TestScheduler()
-        val port = CecPort(50, scheduler)
+        val port = PlainPort(50)
         val controller = SpotifyVolumeController(port, StartupVolumeOwnership(), scheduler)
         val results = mutableListOf<StartupVolumeResult>()
         assertTrue(controller.prepare { results.add(it) })
-        scheduler.postDelayed(350L) { port.tvLevel = 40 }
+        scheduler.postDelayed(350L) { port.level = 40 }
         scheduler.advance(700L)
-        val result = results.single()
-        assertEquals(StartupVolumeOutcome.ABORTED_UNEXPECTED, result.outcome)
-        assertEquals(40, result.settled)
-        assertEquals(0, result.steps)
-        assertFalse(result.receiverOverride)
-        assertFalse(result.allowAutomaticAudio)
-        assertTrue(result.diagnostic.contains("above the configured maximum 35"))
-        assertEquals(1, port.setCalls)
-        assertTrue(port.reports.any { it.contains("Aborted: reason=ambiguous_decrease") })
-        assertTrue(port.reports.none { it.startsWith("ReceiverOverrideDetected:") })
-        assertTrue(port.reports.none { it.startsWith("Step:") })
-        controller.restore(safe = true)
-        scheduler.advance(5_000L)
-        assertEquals(1, port.setCalls)
-        assertEquals(40, port.tvLevel)
-        assertTrue(port.reports.any { it.contains("manual volume change preserved") })
+        assertTrue(results.isEmpty())
+        assertTrue(port.reports.any { it.startsWith("ReceiverOverrideDetected: original=50 target=35 settled=40") })
+        scheduler.advance(10_000L)
+        assertEquals(StartupVolumeOutcome.COMPLETE, results.single().outcome)
+        assertEquals(35, port.level)
     }
 
-    @Test fun unchangedInitialSettleIsAmbiguousAndDeniesPlayback() {
+    @Test fun unchangedInitialSettleRetriesThenAllowsPlayback() {
         val scheduler = TestScheduler()
         val port = SnapBackPort(50, scheduler)
         val controller = SpotifyVolumeController(port, StartupVolumeOwnership(), scheduler)
         val results = mutableListOf<StartupVolumeResult>()
         assertTrue(controller.prepare { results.add(it) })
-        scheduler.advance(700L)
+        scheduler.advance(13_000L)
         val result = results.single()
-        assertEquals(StartupVolumeOutcome.ABORTED_UNEXPECTED, result.outcome)
+        assertEquals(StartupVolumeOutcome.ABORTED_NO_PROGRESS, result.outcome)
         assertEquals(50, result.settled)
-        assertEquals(0, result.steps)
-        assertFalse(result.receiverOverride)
-        assertFalse(result.allowAutomaticAudio)
-        assertTrue(result.diagnostic.contains("above the configured maximum 35"))
-        assertEquals(1, port.setCalls)
-        assertTrue(port.reports.any { it.contains("Aborted: reason=ambiguous_unchanged") })
-        assertTrue(port.reports.none { it.startsWith("ReceiverOverrideDetected:") })
-        assertTrue(port.reports.none { it.startsWith("Step:") })
+        assertEquals(2, result.steps)
+        assertTrue(result.receiverOverride)
+        assertTrue(result.allowAutomaticAudio)
+        assertTrue(result.diagnostic.contains("playback continues"))
+        assertTrue(port.reports.any { it.contains("Aborted: reason=no_progress") })
         controller.restore(safe = true)
         scheduler.advance(5_000L)
-        assertEquals(1, port.setCalls)
+        assertTrue(port.setCalls > 1)
         assertEquals(50, port.tvLevel)
-        assertTrue(port.reports.any { it.contains("manual volume change preserved") })
+        assertTrue(port.reports.any { it.contains("Restore skipped:") })
     }
 
     @Test fun delayedCecResponseWithinVerificationWindowsIsHandled() {
@@ -330,9 +384,9 @@ class R6R9CecVolumeTest {
         scheduler.advance(10_000L)
         val result = results.single()
         assertEquals(StartupVolumeOutcome.ABORTED_MANUAL, result.outcome)
-        assertFalse(result.allowAutomaticAudio)
+        assertTrue(result.allowAutomaticAudio)
         assertTrue(result.settled > 35)
-        assertTrue(result.diagnostic.contains("above the configured maximum"))
+        assertTrue(result.diagnostic.contains("playback continues"))
         assertTrue(port.reports.any { it.contains("Aborted: reason=manual_volume") })
         val stepsAtAbort = port.reports.count { it.startsWith("Step:") }
         scheduler.advance(10_000L)
@@ -343,7 +397,7 @@ class R6R9CecVolumeTest {
         assertTrue(port.reports.any { it.contains("manual volume change preserved") })
     }
 
-    @Test fun unexpectedDownwardChangeAbortsSafely() {
+    @Test fun additionalDownwardChangeCompletesSafely() {
         val scheduler = TestScheduler()
         val port = CecPort(50, scheduler)
         val controller = SpotifyVolumeController(port, StartupVolumeOwnership(), scheduler)
@@ -351,11 +405,11 @@ class R6R9CecVolumeTest {
         assertTrue(controller.prepare { results.add(it) })
         scheduler.advance(700L)
         scheduler.postDelayed(500L) { port.tvLevel = 30 }
-        scheduler.advance(600L)
+        scheduler.advance(1_400L)
         val result = results.single()
-        assertEquals(StartupVolumeOutcome.ABORTED_UNEXPECTED, result.outcome)
+        assertEquals(StartupVolumeOutcome.COMPLETE, result.outcome)
         assertTrue(result.allowAutomaticAudio)
-        assertTrue(port.reports.any { it.contains("Aborted: reason=unexpected_decrease") })
+        assertEquals(30, result.settled)
     }
 
     @Test fun unexpectedUpwardChangeAbortsWithoutAllowingLoudPlayback() {
@@ -369,7 +423,7 @@ class R6R9CecVolumeTest {
         scheduler.advance(600L)
         val result = results.single()
         assertEquals(StartupVolumeOutcome.ABORTED_UNEXPECTED, result.outcome)
-        assertFalse(result.allowAutomaticAudio)
+        assertTrue(result.allowAutomaticAudio)
         assertTrue(port.reports.any { it.contains("Aborted: reason=unexpected_increase") })
     }
 
@@ -382,7 +436,7 @@ class R6R9CecVolumeTest {
         scheduler.advance(13_000L)
         val result = results.single()
         assertEquals(StartupVolumeOutcome.ABORTED_NO_PROGRESS, result.outcome)
-        assertFalse(result.allowAutomaticAudio)
+        assertTrue(result.allowAutomaticAudio)
         assertEquals(49, result.settled)
         assertEquals(2, result.steps)
         assertTrue(port.reports.any { it.startsWith("ReceiverOverrideDetected:") })
@@ -400,7 +454,7 @@ class R6R9CecVolumeTest {
         val result = results.single()
         assertEquals(StartupVolumeOutcome.ABORTED_TIMEOUT, result.outcome)
         assertFalse(result.success)
-        assertFalse(result.allowAutomaticAudio)
+        assertTrue(result.allowAutomaticAudio)
         assertEquals(17, result.steps)
         assertEquals(10_900L, result.durationMs)
         assertTrue(result.settled > 35)
@@ -531,7 +585,7 @@ class R6R9CecVolumeTest {
     @Test fun audioPlaybackGateBlocksAutomaticAudioUntilResolved() {
         val gate = StartupAudioGate()
         assertTrue(gate.isPending())
-        assertFalse(gate.allowsPresentation())
+        assertTrue(gate.allowsPresentation())
         assertFalse(gate.allowsAutomaticAudio())
         gate.resolve(result(outcome = StartupVolumeOutcome.COMPLETE, allow = true))
         assertFalse(gate.isPending())
@@ -540,29 +594,29 @@ class R6R9CecVolumeTest {
         assertNull(gate.diagnosticMessage())
         gate.reset()
         assertTrue(gate.isPending())
-        assertFalse(gate.allowsPresentation())
+        assertTrue(gate.allowsPresentation())
         assertFalse(gate.allowsAutomaticAudio())
     }
 
-    @Test fun failedAdjustmentGateSkipsAutomaticLoudPlaybackWithDiagnostic() {
+    @Test fun failedAdjustmentReleasesAutomaticPlaybackWithDiagnostic() {
         val failed = result(
             outcome = StartupVolumeOutcome.ABORTED_TIMEOUT,
             allow = false,
             settled = 49,
             maximum = 35,
-            diagnostic = "Startup volume remains above the configured maximum 35 (current 49); automatic music and video playback skipped."
+            diagnostic = "Startup volume remains above the configured maximum 35 (current 49); playback continues."
         )
         val gate = StartupAudioGate()
         gate.resolve(failed)
         assertFalse(gate.isPending())
-        assertFalse(gate.allowsAutomaticAudio())
+        assertTrue(gate.allowsAutomaticAudio())
         assertTrue(gate.allowsPresentation())
         val diagnostic = gate.diagnosticMessage()
         assertNotNull(diagnostic)
-        assertTrue(diagnostic!!.contains("automatic music and video playback skipped"))
+        assertTrue(diagnostic!!.contains("playback continues"))
     }
 
-    @Test fun timedOutAdjustmentGateSkipsAutomaticLoudPlaybackWithDiagnostic() {
+    @Test fun timedOutAdjustmentReleasesAutomaticPlaybackWithDiagnostic() {
         val scheduler = TestScheduler()
         val port = CecPort(100, scheduler).apply { policy = StartupVolumePolicy(35) }
         val controller = SpotifyVolumeController(port, StartupVolumeOwnership(), scheduler)
@@ -572,8 +626,8 @@ class R6R9CecVolumeTest {
         val result = results.single()
         val gate = StartupAudioGate()
         gate.resolve(result)
-        assertFalse(gate.allowsAutomaticAudio())
+        assertTrue(gate.allowsAutomaticAudio())
         assertTrue(gate.allowsPresentation())
-        assertTrue(gate.diagnosticMessage()!!.contains("automatic music and video playback skipped"))
+        assertTrue(gate.diagnosticMessage()!!.contains("playback continues"))
     }
 }

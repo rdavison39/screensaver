@@ -126,3 +126,77 @@ Independent R6-R7 review: REV-004 found the prepared-success timestamp made reco
 - **Spotify and Pi VideoPrep:** Source and existing tests are preserved. Spotify playback/control after version 51 installation, a deliberate Pi outage/recovery test, and live Pi source/image equivalence have not been established by this Git closeout.
 
 Current release evidence and paths: [R6-R10 release record](../testing/R6_R10_51_RELEASE.md). Historical entries above remain as dated investigation/build states.
+
+## DEF-027 diagnostics investigation (2026-12-18, owner-requested)
+
+| Defect | Development outcome and remaining acceptance |
+|---|---|
+| DEF-027 | **Open - music did not start when the screensaver started (owner-raised).** No earlier DEF-027 description, symptom time or captured evidence exists in this repository; the original observation still has to be confirmed by the owner. Investigation expanded to the existing diagnostic capabilities: System Health screen and Spotify health check, Background Music/Spotify diagnostics, startup-volume and playback-gate logs, video rotation diagnostics and persistent exports/logcat. Result: start time, volume outcome, gate release, device availability, request/response, playback confirmation, retries and failure reason are logcat-only or process-memory; only current settings (autostart, account display name, playlist, device) and video rotation state persist across dream end, process restart and TV reboot. Gaps G-1 to G-12 and a minimal proposal (D1 bounded sanitized `no_backup/startup-music-history.json`, at most five best-effort writes per dream; D1a honest three-value start trigger; D2 rows in the existing System Health Spotify pane and existing diagnostic report/export; D3 optional maintained read-only PowerShell retrieval script) are in [SPRINT_010_DEF_027_DIAGNOSTICS.md](SPRINT_010_DEF_027_DIAGNOSTICS.md). No source, build, install, deployment, settings/data change, commit or push. Awaiting owner approval and DEF-027 symptom confirmation. |
+
+## R6-R11 (52) expanded rotation and startup diagnostics - candidate prepared (2026-12-18)
+
+Owner approved the interactive prototype, proposed requirements and refinements (M1-M4, D1-D3). One consolidated R6-R11 release implemented as versionCode **52** / `2.10.2-r6-r11`. Candidate `working_files\candidates\R6_R11_CANDIDATE-20261218-200737332\app-debug.apk` (24,541,261 bytes; SHA-256 `2A284D96B60FCAE6752D64BC5EA53C8A7FD5089D349EF6B4056F7B6B24C8FFBC`; v2 signer matches R6-R8/R6-R9/R6-R10) prepared for independent review and owner physical acceptance; **not installed on the production TV**, no Pi deployment, no history reset, no commit or push.
+
+| Defect | Development outcome and remaining acceptance |
+|---|---|
+| DEF-027 | **Diagnostics implemented in R6-R11 candidate; defect remains open (intermittent, root cause unconfirmed).** Persistent bounded music-startup session history (20 sessions / 24 KB / 30 days) preserves the original startup result separately from later recovery, records the honest start trigger, volume/gate outcome, device, request phases, verification reads and reason; surfaced in System Health Spotify details ("Selected music startup" heading + recent startups) and the expanded diagnostic export. Not verified on the physical TV (no install); live occurrence still to be captured. |
+| DEF-028 (R6-R11 diagnostics scope) | Owner-requested expanded photo/video rotation diagnostics and recent media history implemented: read-only `RotationDiagnostics` model over existing inventory/Smart/shuffle/video stores (OPEN_READONLY, no preference writes, no cache `acquire`), cumulative repeat counters that survive expiry, 500-presentation / 256 KB / 7-day NDJSON recent history with atomic compaction and separate atomic stats, local-cache-only photo thumbnails, expanded export and maintained read-only PowerShell retrieval script `tools/diagnostics/Get-ScreenSaverDiagnostics.ps1`. Host regression 41 suites / 275 tests (274 passed, 1 known skip) exit 0; targeted R6-R11 3 suites / 22 tests passed; final APK 24,541,261 bytes SHA-256 `2A284D96…C8FFBC`. Requirements `docs/requirements/SPRINT_011_BUILD_001_R6_R11.md`; traceability/evidence `docs/testing/SPRINT_011_BUILD_001_R6_R11_TRACEABILITY.md`. Physical Sony acceptance, populated-history D-pad/thumbnail walkthrough, live Spotify verification and Pi checks remain deferred. |
+
+## R6-R11 (52) independent-review findings and replacement (2026-12-18)
+
+The first candidate above **failed** independent review and is rejected for installation. The replacement source corrects the findings below; host tests pass, while independent re-review and physical acceptance remain pending. Full per-finding evidence is in [R6-R11 replacement corrections](../testing/R6_R11_52_REPLACEMENT_CORRECTIONS.md).
+
+| Tracking ID | Priority | Replacement status |
+|---|---|---|
+| R6R11-IR-01 | High | Terminal measured video range used for one presentation event; host regression added; independent re-review pending. |
+| R6R11-IR-02 | High | Online standard-shuffle companion recorded through production hook; host regression added; TV pair check pending. |
+| R6R11-IR-03 | High | Cross-cycle shuffle proved from retained scoped history, otherwise Unknown; video bounded-evidence Unknown; host regressions added. |
+| R6R11-IR-04 | High | Recent NDJSON count/byte compaction and fresh-process newest-row loading corrected; restart regression added. |
+| R6R11-IR-05 | High | Event ID/sequence reconciliation, duplicate suppression and incomplete-state handling added; interrupted-write/restart regressions added. |
+| R6R11-IR-06 | High | Whitelisted PowerShell report now emits only sanitized enumerated fields; mock-ADB regression passed; live TV execution pending. |
+| R6R11-IR-07 | Medium | Separate first counted photo/video periods and explicit incomplete state; host regression added. |
+| R6R11-IR-08 | Medium | Later Spotify monitor observations leave original Unconfirmed unchanged; host regression added; live Spotify pending. |
+| R6R11-IR-09 | Medium | Two-copy backup-preserving atomic replacement and interruption recovery; host regressions added. |
+| R6R11-IR-10 | Medium | Video diagnostic counted only after accepted rotation commit; forced/test/history footage scope explained; host regression added. |
+| R6R11-IR-11 | Medium | Thumbnail lookup/decode moved to IO refresh; host compiled; physical TV performance acceptance pending. |
+| R6R11-IR-12 | Low | Replacement package to include 42 XMLs, corrected changed-file count and final-APK evidence status; package verification pending. |
+
+## R6-R11 (52) second correction — focused re-review findings fixed (2026-12-19)
+
+Focused re-review `working_files\reviews\R6_R11_52_REPLACEMENT_FOCUSED_REREVIEW-20261218.md` rejected `working_files\candidates\R6_R11_REPLACEMENT-20261218-225101219\`. Both rejected candidates remain unchanged. New candidate `working_files\candidates\R6_R11_CORRECTION2-20261219-084051\`: APK 25,229,293 bytes, SHA-256 `53BCE815304B2927D451FD036560E1659E3F74246DE9D8A22B8CB35F1C3F0C8B`, version `2.10.2-r6-r11` (52), v2 signer matches R6-R10; exact source `private\R6_R11_CORRECTION2_EXACT_SOURCE.zip`. Full matrix and evidence in [R6-R11 second replacement corrections](../testing/R6_R11_52_REPLACEMENT2_CORRECTIONS.md). No installation, deployment, Pi change, history reset, commit, push or tag.
+
+| Finding | Correction and verification |
+|---|---|
+| IR-01 / IR-10 video history nonautomatic | `MyDreamService.recordVideoPresentation` now delegates capture/commit/terminal to production `VideoPresentationHistory.record`; forced, continuous, suite and history-replay plans emit uncounted terminal entries while rotation accounting stays reservation/automatic only. Production-path test `nonAutomaticVideoPlansAreRecordedWithoutRotationAccounting`. |
+| IR-01 rollover cycle | `VideoPresentationHistory` records the actual `rotationCycle()` captured after accepted `present`; duplicate increment removed. Production-path test `rolloverVideoUsesCommittedCycleThroughProductionOrchestration` with real `VideoRotation` and store (cycle 2, not 3). |
+| IR-04 / IR-09 interrupted compaction | `RecentMediaHistoryStore` reads target then `.bak`/`.bak2`/`.tmp` valid candidate and restores recovered rows into target before appending. Test `interruptedCompactionRecoversValidBackupAndContinuesAppending`. |
+| IR-05 / IR-07 missing cumulative stats | Missing stats with any history file present is `complete=false`; rendered `(R6-R11 history)` rows and summary are Unknown after expiry. Test `missingCumulativeStatsAfterExpiryRenderUnknown` uses actual reader + renderers; fresh store remains complete zero. |
+| IR-08 minor recovery accounting | `StartupMusicRecorder.recordObservation` no longer increments `recoveryAttempts` for later playback observations; only an actual recovery request/later start request does. Test `laterPlaybackObservationDoesNotCountAsRecoveryAttempt`. |
+
+Verification: focused R6-R11 5 suites / 38 tests passed (exit 0); full regression 43 suites / 291 tests (290 passed, 1 known skip `SmartReplayTest.compareAnonymousPeopleReplay`), 0 failures/errors, exit 0; `assembleDebug` exit 0; PowerShell parser 0 errors and sanitized mock passed. DEF-027 remains open pending live occurrence; physical acceptance, emulator smoke, live Spotify and Pi/VideoPrep checks are unexecuted.
+
+## DEF-029 — Sony HDMI-CEC startup volume overshoot aborts automatic playback (2026-12-20)
+
+| ID | Severity / status | Evidence, impact and next action |
+|---|---|---|
+| DEF-029 | **High — open; physical startup acceptance failed.** | Natural R6-R11 (52) startup at 08:03:49 EST: initial STREAM_MUSIC 50, configured maximum 35. After receiver override, seven app steps reached requested 42; HDMI-CEC then reported 41. `StartupVolumeController.onStepSettled` classified `actual < expectedStep` as `unexpected_decrease`, logged a presumed manual change, and aborted at 41. Gate withheld automatic Spotify/video; startup history records Spotify `not_attempted`, zero attempts, and no video prep/presentation request. Origin of the extra CEC decrement is unproven. Volume controller/gate/Android port match R6-R10 source; R6-R10 earlier succeeded on the same 50→35 route, so no R6-R11 source regression is confirmed. Recommend bounded handling of one-step downward CEC overshoot while retaining the strict <=35 playback gate and genuine manual override protection. Add focused tests and repeat physical acceptance only with separate owner authorization. Evidence: `working_files/reports/R6_R11_FAILED_STARTUP_20261220/INVESTIGATION_REPORT.md`. No app correction made. |
+
+## DEF-029 R6-R12 (53) correction candidate (2026-12-20)
+
+The owner superseded the earlier recommendation for a strict volume gate. R6-R12 treats startup adjustment as bounded best effort: accepts any downward receiver feedback and continues from the observed index; a failed attempt is recorded but no longer suppresses Spotify or automatic video. Spotify still waits for the bounded attempt; photos and video do not. An overlay shows target/current feedback and closes at completion, failure, cancellation or timeout. The original extra CEC decrement remains unproven as to physical cause. Focused host regression covers the observed 50/requested 42/reported 41 sequence through the production controller. Physical Sony Bravia acceptance remains pending; a host pass alone does not close the device acceptance item.
+
+## R6-R12 (53) final release closeout disposition — 2026-12-21
+
+| ID | Final status | Evidence and basis |
+|---|---|---|
+| DEF-029 | **Resolved; owner accepted.** | Corrected in R6-R12 (53): the observed 50 → 42 request → 41 report sequence no longer aborts; downward HDMI-CEC feedback of any size is accepted and startup volume is a bounded best-effort reduction whose outcome no longer withholds Spotify or video. Focused host tests, the independent application review and the focused acceptance-script re-verification passed. On the production Sony Bravia the natural startup reduced 54 → 36 in 16 guarded steps against target 35 and the bounded attempt timed out (`ABORTED_TIMEOUT`); the playback gate released and playback continued (photos counted; owner confirmed satisfactory volume, overlay, Spotify, photo and video playback). The owner explicitly accepted the one-point discrepancy (36 vs 35) and waived the remaining startup cycles and the two-hour monitoring. The physical cause of the extra receiver decrement remains unproven. Release record: [R6-R12 (53)](../testing/R6_R12_53_RELEASE.md). |
+| DEF-023 / DEF-024 (physical boundary) | **Accepted with the same limitation.** Guarded exit restoration, live manual/external volume intervention and overlay readability at viewing distance were not instrumented; the owner confirmed satisfactory operational behaviour and waived extended physical monitoring. No automatic top-up was added, so a settled value one step above the maximum is expected behaviour after a timeout or asymmetric receiver feedback. |
+| DEF-027 | **Open — diagnostic coverage only.** Music did not start at screensaver start; intermittent, root cause unconfirmed and not reproduced with captured evidence. R6-R11/R6-R12 persist the honest start trigger, volume outcome, gate release, request phases and verification reads so a future occurrence can be diagnosed. No silent closure. |
+| DEF-028 (R6-R11 diagnostics scope) | Closed as released: rotation diagnostics, bounded startup/recent-media history, thumbnails and sanitized retrieval are present in the final release and were exercised on the installed build during the physical run (startup session recorded, presentations counted, history parsed by the acceptance script). |
+| Second-I/O-failure history recovery limitation (R6-R11 re-review) | Still accepted and unexercised; no change in R6-R12. |
+| Sprint 10 acceptance limits (extended playback, memory, scheduled refresh, Pi image equivalence) | Not re-verified in R6-R12; the two-hour monitoring that would have covered rotation/memory continuity was waived. No claim of PASS. |
+
+Automated physical acceptance of R6-R12 is recorded as FAIL by criterion (settled volume 36 above the
+configured maximum 35) and is **not** reported as passed; the release is accepted by the owner on the
+documented operational evidence above. Earlier entries in this register remain dated historical states.
+
