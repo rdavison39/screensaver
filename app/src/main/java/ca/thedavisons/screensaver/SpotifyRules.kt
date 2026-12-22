@@ -4,7 +4,7 @@ internal data class SpotifyPlaylist(val id: String, val name: String) {
     val uri get() = "spotify:playlist:$id"
 }
 internal data class SpotifyDevice(val id: String, val name: String, val restricted: Boolean, val type: String = "", val active: Boolean = false)
-internal data class SpotifyPlayback(val deviceId: String, val contextUri: String, val playing: Boolean, val track: String, val artist: String, val repeatState: String = "", val shuffleState: Boolean? = null)
+internal data class SpotifyPlayback(val deviceId: String, val contextUri: String, val playing: Boolean, val track: String, val artist: String, val repeatState: String = "", val shuffleState: Boolean? = null, val progressMs: Long? = null, val durationMs: Long? = null)
 internal data class SpotifyAccount(val id: String, val name: String)
 internal object SpotifyRules {
     fun eligible(d: SpotifyDevice) = d.id.isNotBlank() && d.id != "null" && !d.restricted

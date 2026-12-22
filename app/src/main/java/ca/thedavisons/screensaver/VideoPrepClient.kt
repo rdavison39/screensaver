@@ -64,7 +64,9 @@ internal class VideoPrepException(val reason: String, val sourceDuration: Long? 
 internal data class PreparedMedia(
     val file: File?, val poster: Bitmap?, val sourceStart: Long, val span: Long,
     val sourceDuration: Long?, val verifiedOriginal: Boolean, val reference: String,
-    val observedSource: SourceSpan? = null
+    val observedSource: SourceSpan? = null,
+    /** True when the service relocated an automatic segment to fit the measured source duration. */
+    val relocated: Boolean = false
 ) {
     fun release() { file?.delete() }
 }
@@ -103,6 +105,20 @@ internal class VideoPrepClient(private val context: Context, private val config:
         }
         internal fun jobFailureReason(info: JSONObject): String =
             info.optString("reason").takeIf { it in reasons } ?: "service_protocol"
+
+        /**
+         * Applies the segment start returned by the preparation service to the requested window
+         * (R6-R14 FR-02). A saved replay must reproduce its saved start exactly. An automatic segment
+         * that the service relocated — the requested window did not fit the measured source duration,
+         * so the service returned the beginning of the source — is accepted with that actual start:
+         * the prepared clip is valid, playback and footage history use the returned start, and the
+         * reported source duration corrects the inventory for later selections.
+         */
+        internal fun resolvedSegmentStart(requested: Long, selected: Long, replay: Boolean, fixture: Boolean): Long {
+            if (fixture) return selected
+            if (replay && selected != requested) throw VideoPrepException("saved_segment_unavailable")
+            return selected
+        }
         internal fun preparationWaitTimeoutReason(): String = TRANSPORT_TIMEOUT
         internal fun unexpectedFailureReason(error: Throwable): String = when (error) {
             is VideoPrepException -> error.reason
@@ -189,7 +205,7 @@ internal class VideoPrepClient(private val context: Context, private val config:
 
     suspend fun prepare(
         id: String?, key: String?, span: SourceSpan, replay: Boolean, normalize: Boolean, fixture: VideoSuiteCase?,
-        timeoutMillis: Long, requireExactWindow: Boolean = false, trace: String = "forced"
+        timeoutMillis: Long, trace: String = "forced"
     ): PreparedMedia {
         var job: String? = null
         var file: File? = null
@@ -239,10 +255,11 @@ internal class VideoPrepClient(private val context: Context, private val config:
                     (info.has("request_span_ms") && info.optLong("request_span_ms",-1) != span.length))) {
                     throw VideoPrepException("service_protocol")
                 }
-                if (fixture == null && replay && selected != span.start) throw VideoPrepException("saved_segment_unavailable")
-                if (fixture == null && requireExactWindow && selected != span.start) {
-                    throw VideoPrepException("segment_changed",info.optLong("source_duration_ms",0L).takeIf { it > 0L })
-                }
+                val start = resolvedSegmentStart(span.start, selected, replay, fixture != null)
+                val relocated = fixture == null && !replay && start != span.start
+                if (relocated) VideoDiagnostics.event("segment_relocated", SystemClock.elapsedRealtime() - started,
+                    "asset=$trace requested_ms=${span.start} selected_ms=$start source_ms=${info.optLong("source_duration_ms")} " +
+                        "span_ms=${info.optLong("request_span_ms")}")
                 val observedStart = info.optLong("source_observed_start_ms",-1L)
                 val observedEnd = info.optLong("source_observed_end_ms",-1L)
                 val evidence = if (!direct && observedStart in selected..(selected+125L) &&
@@ -253,8 +270,14 @@ internal class VideoPrepClient(private val context: Context, private val config:
                     if (!direct) {
                         val dir = File(context.cacheDir, "video-r5")
                         dir.mkdirs()
+                        // Release stale clips first, then keep the bounded reserve allowance
+                        // (current + reserved ahead + this download) within a fixed cache budget.
+                        dir.listFiles().orEmpty().filter {
+                            it.name.startsWith("clip-") && it.lastModified() < System.currentTimeMillis() - 180_000L
+                        }.forEach { it.delete() }
                         if (dir.usableSpace < CLIP_LIMIT + 8_000_000L ||
-                            dir.listFiles().orEmpty().sumOf { it.length() } > CLIP_LIMIT) throw VideoPrepException("storage_unavailable")
+                            dir.listFiles().orEmpty().sumOf { it.length() } + CLIP_LIMIT > CLIP_LIMIT * (VIDEO_RESERVE_AHEAD + 2))
+                            throw VideoPrepException("storage_unavailable")
                         file = File.createTempFile("clip-", ".mp4", dir)
                         call(request("v1/jobs/$ref/clip", expectedKey).get().build()).use { response ->
                             if (!response.isSuccessful) throw VideoPrepException(responseFailureReason(response.code, JSONObject()))
@@ -295,11 +318,11 @@ internal class VideoPrepClient(private val context: Context, private val config:
                     } else null
                     val reference = fixture?.reference ?: ref.take(10)
                     VideoDiagnostics.event("preparation_ready", SystemClock.elapsedRealtime() - started,
-                        "asset=$trace ref=$reference path=${if (direct) "direct" else "normalized"} start_ms=$selected span_ms=$length source_ms=${info.optLong("source_duration_ms")} " +
+                        "asset=$trace ref=$reference path=${if (direct) "direct" else "normalized"} start_ms=$start span_ms=$length source_ms=${info.optLong("source_duration_ms")} " +
                         "server_ms=${info.optLong("prepare_ms")} upstream_ms=${info.optLong("upstream_ms")} " +
                         "transfer_ms=${SystemClock.elapsedRealtime() - downloadAt}")
-                    PreparedMedia(file, still, selected, length,
-                        info.optLong("source_duration_ms", 0).takeIf { it > 0 }, direct, reference,evidence)
+                    PreparedMedia(file, still, start, length,
+                        info.optLong("source_duration_ms", 0).takeIf { it > 0 }, direct, reference, evidence, relocated)
                 }
             }.also { success = true }
         } finally {

@@ -62,6 +62,7 @@ class MyDreamService : DreamService() {
     private val videoSpanStore by lazy { VideoSpanStore(this) }
     private val videoRecovery by lazy { VideoRotationRecovery(videoFailures, videoSpanStore) }
     private var videoPlan: PlannedVideo? = null
+    private val videoReserve = VideoReserve<PlannedVideo>()
     private var aheadVideo: PlannedVideo? = null
     private var aheadJob: Job? = null
     private var videoPrepareJob: Job? = null
@@ -85,6 +86,8 @@ class MyDreamService : DreamService() {
     private val videoOpportunity=VideoOpportunity()
     private var rotationFailures = 0
     private var rotationFallbacks = 0
+    private var rotationSubstitutions = 0
+    private var rotationRelocations = 0
     private var rotationComplete = 0
     private var rotationPartial = 0
     private var rotationUnknownRanges = 0
@@ -126,6 +129,8 @@ class MyDreamService : DreamService() {
             rotationInventoryComplete = false
             rotationFailures = 0
             rotationFallbacks = 0
+            rotationSubstitutions = 0
+            rotationRelocations = 0
             rotationComplete = 0
             rotationPartial = 0
             rotationUnknownRanges = 0
@@ -313,7 +318,9 @@ class MyDreamService : DreamService() {
     private fun recordVideoCadence(asset: String, config: DiscoveryConfig) {
         if (!videoFreshFrame) return
         videoCadence.visible(asset, true)
-        prepareUpcomingVideo(config, VideoSettings.read(this))
+        val settings = VideoSettings.read(this)
+        prepareUpcomingVideo(config, settings)
+        fillVideoReserve(settings)
     }
 
     private fun prepareUpcomingVideo(config: DiscoveryConfig, settings: VideoSettings) {
@@ -325,6 +332,7 @@ class MyDreamService : DreamService() {
             forcedVideoScope != null || videoPlayback?.active != false || !history.atLatest ||
             localPlayback() || activeImageView().drawable == null || !videoFailures.automaticAllowed(SystemClock.elapsedRealtime())) return
         startVideo(config, settings, VideoStart.AUTOMATIC)
+        fillVideoReserve(settings)
     }
 
     private fun baseVideoCandidate(id: String): Boolean =
@@ -365,7 +373,7 @@ class MyDreamService : DreamService() {
         if(eligible.size>MAX_ROTATION_ASSETS) return null
         val unavailable = eligible.filterValues { !videoCandidate(it) }.keys
         val deferred = videoSpanStore.deferredAssets(System.currentTimeMillis())
-        val held = listOfNotNull(videoPlan,aheadVideo).filter { it.scope == videoScope }
+        val held = (listOfNotNull(videoPlan,aheadVideo) + videoReserve.list()).filter { it.scope == videoScope }
             .map { videoSpanStore.asset(it.id) }.toSet()
         val rotation = videoSpanStore.rotation()
         rotation.reconcile(eligible.keys)
@@ -380,7 +388,7 @@ class MyDreamService : DreamService() {
     private fun maybeProbeVideoCapability() {
         val now=SystemClock.elapsedRealtime()
         if (now < capabilityProbeAt || capabilityProbeJob?.isActive == true || videoPlan != null ||
-            aheadVideo != null || videoPlayback?.active == true) return
+            aheadVideo != null || !videoReserve.isEmpty() || videoPlayback?.active == true) return
         val scope=videoScope ?: return
         val prep=VideoPrepConfig.read(this) ?: return
         val seen=videoSpanStore.rotation().seen
@@ -442,7 +450,11 @@ class MyDreamService : DreamService() {
             videoSpanStore.opportunityCounts(),videoOpportunity.pending,
             videoInventory.keys.count { videoSpanStore.incompatible(it,now) },
             videoInventory.size,deferred.count { it in inventoryAssets },
-            videoSpanStore.footageStats(),preparationReasons.toMap())
+            videoSpanStore.footageStats(),preparationReasons.toMap(),
+            reserveReady = videoReserve.list().count { it.ready },
+            reservePreparing = videoReserve.list().count { !it.ready },
+            substitutions = rotationSubstitutions,
+            relocations = rotationRelocations)
     }
 
     private class PlannedVideo(
@@ -460,6 +472,7 @@ class MyDreamService : DreamService() {
     ) {
         val began = SystemClock.elapsedRealtime()
         var ready = false
+        var job: Job? = null
         var media: PreparedMedia? = null
         var triedNormalization = false
         var verifiedDirect = false
@@ -494,6 +507,122 @@ class MyDreamService : DreamService() {
         aheadJob?.cancel()
         aheadJob = null
         queued?.media?.release()
+        videoReserve.clear().forEach { entry -> releaseReserve(entry, removed = true) }
+    }
+
+    /** Cancels and releases one reserve entry (R6-R14 FR-06); [removed] when already taken from the reserve. */
+    private fun releaseReserve(plan: PlannedVideo, removed: Boolean = false) {
+        if (!removed) videoReserve.remove(plan)
+        plan.job?.cancel()
+        plan.job = null
+        plan.media?.release()
+        plan.media = null
+    }
+
+    /**
+     * Keeps a small bounded reserve of prepared videos so the next video slot is normally ready in
+     * advance (R6-R14 FR-03/FR-04). The service prepares one job at a time; a ready entry survives a
+     * slow or failed preparation of the intended video and is presented instead of a fallback photo.
+     */
+    private fun fillVideoReserve(settings: VideoSettings) {
+        val scope = videoScope ?: return
+        if (videoTestMode != null || forcedVideoScope != null) return
+        if (!settings.enabled || settings.every > 3) return
+        if (paused || manualAdvance || localPlayback() || !history.atLatest) return
+        val intent = videoPlan?.intent
+        if (intent == VideoStart.FORCED || intent == VideoStart.HISTORY) return
+        if (VideoPrepConfig.read(this) == null) return
+        if (videoReserve.isFull()) return
+        if (videoPrepareJob?.isActive == true || videoReserve.any { it.job?.isActive == true }) return
+        if (!videoFailures.automaticAllowed(SystemClock.elapsedRealtime())) return
+        val selected = pickRotation() ?: return
+        val (id, reservation) = selected
+        val cap = clipCap(settings.effectiveDuration(intervalSecondsForSlide()), null)
+        val duration = videoInventory[id]
+        val span = chooseVideoSpan(duration, cap, settings.shortClips, settings.clipStart,
+            videoSpanStore.recent(id), videoRandom)
+        val plan = PlannedVideo(scope, id, settings, cap, duration, span, VideoStart.AUTOMATIC, null, null,
+            id in videoMp4, reservation)
+        if (!videoReserve.add(plan)) return
+        VideoDiagnostics.event("prefetch_started", 0L,
+            "asset=${reservation.asset.take(10)} reserve=${videoReserve.size}")
+        prepareVideoMedia(plan, ahead = true)
+    }
+
+    /**
+     * Adopts the next prepared video for an automatic slot: a ready entry first, otherwise the
+     * intended in-progress one (R6-R14 FR-02/FR-04). The adopted plan keeps the segment window chosen
+     * when it was prepared; no new span is drawn here. [substituting] marks an adoption that replaces
+     * a failed preparation in the same slot; [readyOnly] restricts adoption to ready entries.
+     */
+    private fun adoptReserve(scope: ca.thedavisons.screensaver.immich.VideoScope?, settings: VideoSettings, cap: Long,
+                             substituting: Boolean = false, readyOnly: Boolean = false): PlannedVideo? {
+        if (scope == null) return null
+        videoReserve.list().filter {
+            it.scope != scope || it.settings != settings || it.cap != cap || it.replay != null || it.case != null
+        }.forEach { plan ->
+            VideoDiagnostics.event("reserve_dropped", SystemClock.elapsedRealtime() - plan.began,
+                "asset=${plan.reservation?.asset?.take(10) ?: "forced"} reason=settings_changed")
+            releaseReserve(plan)
+        }
+        val candidates = videoReserve.list().let { all -> if (readyOnly) all.filter { it.ready } else all }
+        val choice = chooseReserve(candidates,
+            valid = { next -> next.id in videoInventory && videoCandidate(next.id) && validVideoReservation(next) },
+            ready = { it.ready })
+        choice.dropped.forEach { plan ->
+            VideoDiagnostics.event("reserve_dropped", SystemClock.elapsedRealtime() - plan.began,
+                "asset=${plan.reservation?.asset?.take(10) ?: "forced"} reason=unavailable")
+            releaseReserve(plan)
+        }
+        val chosen = choice.chosen ?: return null
+        videoReserve.remove(chosen)
+        if (choice.substituted || substituting) {
+            rotationSubstitutions++
+            VideoDiagnostics.event("reserve_substituted", SystemClock.elapsedRealtime() - chosen.began,
+                "asset=${chosen.reservation?.asset?.take(10) ?: "forced"} ready=${chosen.ready} reserve=${videoReserve.size}")
+            publishRotation()
+        }
+        return chosen
+    }
+
+    /**
+     * When a video is due and no plan is active, adopts a ready reserve entry immediately so the
+     * engine can present it at the next photo boundary (R6-R14 FR-04). Used after a failed attempt and
+     * whenever a reserve preparation becomes ready while a video is due.
+     */
+    private fun adoptDueReadyReserve(settings: VideoSettings) {
+        if (videoPlan != null || paused || manualAdvance || !history.atLatest || localPlayback()) return
+        if (videoTestMode != null || forcedVideoScope != null) return
+        if (!settings.enabled || !videoCadence.due(settings.every)) return
+        if (videoPlayback?.active == true) return
+        val cap = clipCap(settings.effectiveDuration(intervalSecondsForSlide()), null)
+        val ready = adoptReserve(videoScope, settings, cap, substituting = true, readyOnly = true) ?: return
+        videoPlan = ready
+        videoPrepareJob = ready.job
+        VideoDiagnostics.event("reserve_promoted", SystemClock.elapsedRealtime() - ready.began,
+            "asset=${ready.reservation?.asset?.take(10) ?: "forced"} reserve=${videoReserve.size}")
+        openPreparedVideo()
+    }
+
+    /**
+     * At a due boundary an automatic plan that is still preparing yields to a ready reserve video
+     * (R6-R14 FR-04) instead of leaving the slot to a photograph. The slow plan keeps preparing as a
+     * reserve entry and can still be presented later; nothing is discarded.
+     */
+    private fun substituteSlowPlan(settings: VideoSettings) {
+        val current = videoPlan ?: return
+        if (current.intent != VideoStart.AUTOMATIC || current.ready) return
+        if (videoTestMode != null || forcedVideoScope != null) return
+        val cap = clipCap(settings.effectiveDuration(intervalSecondsForSlide()), null)
+        if (current.scope != videoScope || current.settings != settings || current.cap != cap) return
+        val ready = adoptReserve(videoScope, settings, cap, substituting = true, readyOnly = true) ?: return
+        videoPlan = ready
+        videoPrepareJob = ready.job
+        if (!videoReserve.add(current)) releaseReserve(current)
+        VideoDiagnostics.event("reserve_promoted", SystemClock.elapsedRealtime() - ready.began,
+            "asset=${ready.reservation?.asset?.take(10) ?: "forced"} slow=${current.reservation?.asset?.take(10) ?: "forced"} " +
+                "reserve=${videoReserve.size}")
+        openPreparedVideo()
     }
 
     private fun startVideo(
@@ -512,18 +641,20 @@ class MyDreamService : DreamService() {
             return false
         }
         val cap = clipCap(if (case != null) 7_000L else settings.effectiveDuration(intervalSecondsForSlide()), replay)
+        // Test modes keep their own single ahead preparation; automatic rotation uses the bounded reserve.
         val warmed = aheadVideo?.takeIf { next ->
             replay == null && next.case == case && next.scope == scope && next.cap == cap &&
                 next.settings == settings && (case != null || next.id in videoInventory && videoCandidate(next.id)) &&
                 validVideoReservation(next) && (next.reservation!=null || case!=null || videoTestMode!=null)
         }
-        if (warmed == null) clearPrefetchVideo()
-        val selected = if (warmed == null && replay == null && case == null && videoTestMode==null) pickRotation() else null
-        val id = warmed?.id ?: case?.reference ?: replay?.id?.takeIf { it in videoInventory } ?: selected?.first
+        if (warmed == null && aheadVideo != null) clearPrefetchVideo()
+        val adopted = warmed ?: if (replay == null && case == null && videoTestMode == null)
+            adoptReserve(scope, settings, cap) else null
+        val selected = if (adopted == null && replay == null && case == null && videoTestMode==null) pickRotation() else null
+        val id = adopted?.id ?: case?.reference ?: replay?.id?.takeIf { it in videoInventory } ?: selected?.first
             ?: (if(videoTestMode==VideoTestMode.CONTINUOUS) videoInventory.keys.filter(::videoCandidate).randomOrNull(videoRandom) else null) ?: return false
         val prior = scope?.let { videoSpanStore.recent(id) }.orEmpty()
         val duration = videoInventory[id]
-        val span = chooseVideoSpan(duration, cap, settings.shortClips, settings.clipStart, prior, videoRandom, replay)
         if (replay != null && videoTestMode == null) {
             cancelFrame()
             handler.removeCallbacks(slideshowRunnable)
@@ -531,16 +662,26 @@ class MyDreamService : DreamService() {
         videoReplaying = replay != null
         VideoDiagnostics.attempts++
         VideoDiagnostics.status = "Preparing video"
-        val plan = warmed ?: PlannedVideo(scope, id, settings, cap, duration, span, intent, replay, case,id in videoMp4,selected?.second)
-        VideoDiagnostics.event("preparation_requested",0L,
-            "asset=${plan.reservation?.asset?.take(10) ?: "forced"} intent=$intent start_ms=${span.start} span_ms=${span.length}")
+        // An adopted plan keeps the segment window chosen when it was prepared (FR-02); only a new
+        // plan draws a new span.
+        val plan = adopted ?: PlannedVideo(scope, id, settings, cap, duration,
+            chooseVideoSpan(duration, cap, settings.shortClips, settings.clipStart, prior, videoRandom, replay),
+            intent, replay, case, id in videoMp4, selected?.second)
         videoPlan = plan
+        VideoDiagnostics.event("preparation_requested",0L,
+            "asset=${plan.reservation?.asset?.take(10) ?: "forced"} intent=$intent start_ms=${plan.span.start} " +
+                "span_ms=${plan.span.length} adopted=${if (adopted != null) "prefetch" else "new"} reserve=${videoReserve.size}")
         if (intent == VideoStart.FORCED) showVideoProgress(testLabel("Preparing video…"))
-        if (warmed != null) {
-            aheadVideo = null
-            videoPrepareJob = aheadJob
-            aheadJob = null
-            VideoDiagnostics.event("prefetch_selected",SystemClock.elapsedRealtime()-plan.began,if (plan.ready) "ready" else "in_progress")
+        if (adopted != null) {
+            if (warmed != null) {
+                aheadVideo = null
+                videoPrepareJob = aheadJob
+                aheadJob = null
+            } else {
+                videoPrepareJob = adopted.job
+            }
+            VideoDiagnostics.event("prefetch_selected",SystemClock.elapsedRealtime()-plan.began,
+                "asset=${plan.reservation?.asset?.take(10) ?: "forced"} ${if (plan.ready) "ready" else "in_progress"} reserve=${videoReserve.size}")
             openPreparedVideo()
         } else prepareVideoMedia(plan,normalize = replay?.normalizedRequest != null)
         return true
@@ -553,7 +694,7 @@ class MyDreamService : DreamService() {
         }
         val prep = VideoPrepConfig.read(this)
         if (prep == null) {
-            if (ahead) { clearPrefetchVideo(); return }
+            if (ahead) { releaseReserve(plan); return }
             if (!plan.fallbackMp4 || plan.case != null || plan.replay?.normalizedRequest != null)
                 videoFinished(if (plan.replay != null) VideoEnd.REPLAY_START else VideoEnd.PREPARATION_REQUIRED,false)
             else {
@@ -569,19 +710,33 @@ class MyDreamService : DreamService() {
                 val remaining = (56_000L - (SystemClock.elapsedRealtime() - plan.began)).coerceAtLeast(1L)
                 val media = VideoPrepClient(this@MyDreamService, prep).prepare(plan.id, plan.scope?.auth?.apiKey,
                     plan.span, plan.replay != null, normalize, plan.case, remaining,
-                    requireExactWindow = plan.settings.clipStart == VideoClipStart.INTELLIGENT && plan.span.start > 0L,
                     trace = plan.reservation?.asset?.take(10) ?: "forced")
-                if (videoPlan !== plan && aheadVideo !== plan) {
+                if (videoPlan !== plan && aheadVideo !== plan && !videoReserve.any { it === plan }) {
                     media.release()
                     return@launch
                 }
+                plan.job = null
                 plan.media = media
                 capabilityProofAt = SystemClock.elapsedRealtime()
                 media.sourceDuration?.let { learnVideoDuration(plan,it) }
+                if (media.relocated) {
+                    rotationRelocations++
+                    if (plan.scope == videoScope) { publishRotation() }
+                }
                 plan.verifiedDirect = media.verifiedOriginal
                 plan.ready = true
-                if (videoPlan === plan) openPreparedVideo()
-                else VideoDiagnostics.event("prefetch_ready",SystemClock.elapsedRealtime()-plan.began,plan.case?.reference ?: "scoped")
+                if (videoPlan === plan) {
+                    videoPrepareJob = null
+                    openPreparedVideo()
+                } else {
+                    VideoDiagnostics.event("prefetch_ready",SystemClock.elapsedRealtime()-plan.began,
+                        "asset=${plan.reservation?.asset?.take(10) ?: "forced"} reserve=${videoReserve.size}")
+                }
+                // The job is still the active coroutine here; refill and promote after it completes.
+                handler.post {
+                    fillVideoReserve(plan.settings)
+                    adoptDueReadyReserve(plan.settings)
+                }
             } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
                 preparationFailed(plan, VideoPrepClient.preparationWaitTimeoutReason(), normalize)
             } catch (cancelled: CancellationException) {
@@ -593,17 +748,30 @@ class MyDreamService : DreamService() {
                 preparationFailed(plan, VideoPrepClient.unexpectedFailureReason(error), normalize)
             }
         }
+        plan.job = work
         if (ahead) aheadJob = work else videoPrepareJob = work
     }
 
     private fun preparationFailed(plan: PlannedVideo, reason: String, normalizedRetry: Boolean) {
+        plan.job = null
+        if (videoPlan === plan) videoPrepareJob = null
         if (videoPlan !== plan) {
             if (aheadVideo === plan) {
                 aheadVideo = null
                 aheadJob = null
-                VideoDiagnostics.event("prefetch_failed",SystemClock.elapsedRealtime()-plan.began,reason)
+                VideoDiagnostics.event("prefetch_failed",SystemClock.elapsedRealtime()-plan.began,
+                    "asset=${plan.reservation?.asset?.take(10) ?: "forced"} reason=$reason reserve=${videoReserve.size}")
                 preparationReasons[reason]=(preparationReasons[reason] ?: 0)+1
                 noteRotationFailure(plan,reason)
+            } else if (videoReserve.remove(plan)) {
+                plan.media?.release(); plan.media = null
+                VideoDiagnostics.event("prefetch_failed",SystemClock.elapsedRealtime()-plan.began,
+                    "asset=${plan.reservation?.asset?.take(10) ?: "forced"} reason=$reason reserve=${videoReserve.size}")
+                preparationReasons[reason]=(preparationReasons[reason] ?: 0)+1
+                noteRotationFailure(plan,reason)
+                // A ready reserve entry can still take the due slot; the failed asset is backed off.
+                adoptDueReadyReserve(plan.settings)
+                fillVideoReserve(plan.settings)
             }
             return
         }
@@ -829,7 +997,7 @@ class MyDreamService : DreamService() {
 
     private fun videoQualified(watch: VideoWatch) {
         recordVideoPresentation(videoPlan,watch,false)
-        if (videoPlan?.reservation != null) prefetchDuringPlayback()
+        videoPlan?.settings?.let { fillVideoReserve(it) }
     }
 
     private fun recordVideoPresentation(plan: PlannedVideo?, watch: VideoWatch?, terminal: Boolean) {
@@ -931,6 +1099,7 @@ class MyDreamService : DreamService() {
         if (reason != "test_navigation") clearPrefetchVideo()
         videoPrepareJob?.cancel()
         videoPrepareJob = null
+        plan?.job = null
         plan?.media?.release()
         if (plan?.intent == VideoStart.FORCED) hideVideoProgress()
         if (shown && reason != "dream_exit") engine?.retainImmediately()
@@ -957,6 +1126,7 @@ class MyDreamService : DreamService() {
         }
         videoPlan = null
         plan?.media?.release()
+        plan?.job = null
         videoPrepareJob = null
         val forced = plan?.intent == VideoStart.FORCED
         if (reason.failed) {
@@ -968,7 +1138,12 @@ class MyDreamService : DreamService() {
             } else if (plan?.replay == null) videoFailures.defer(now)
             VideoDiagnostics.status = "Skipped: $issue"
 
-            if (!shown && !videoReplaying && plan?.let { videoCadence.due(it.settings.every) } == true) videoCadence.reset()
+            // R6-R14 FR-01: a failed attempt does not clear the cadence. A ready reserve entry takes
+            // the slot immediately; otherwise the next prepared video presents at the next boundary.
+            if (!shown && !videoReplaying && plan?.intent == VideoStart.AUTOMATIC && videoTestMode == null && !paused) {
+                adoptDueReadyReserve(plan.settings)
+                fillVideoReserve(plan.settings)
+            }
             if (videoTestMode == null && (forced || videoReplaying)) inlineNotice(issue)
         } else VideoDiagnostics.status = "Ready"
         hideVideoProgress()
@@ -1407,10 +1582,17 @@ class MyDreamService : DreamService() {
                     val plan=videoPlan
                     if(plan?.intent==VideoStart.AUTOMATIC && !validVideoReservation(plan)) stopVideo("rotation_revalidate")
                     if(engine?.intent==VideoStart.AUTOMATIC && !localPlayback() && engine.present()) return
+                    substituteSlowPlan(videoSettings)
                     endVideoOpportunity(OpportunityEnd.DEFERRED)
-                    videoCadence.reset()
+                    // R6-R14 FR-01/FR-05: the boundary fell back to a photograph, but the video remains
+                    // due; photographs continue and the next prepared video presents at the next boundary.
+                    videoCadence.boundaryMissed()
+                    VideoDiagnostics.event("opportunity_fallback", 0L,
+                        "reserve=${videoReserve.list().count { it.ready }}/${videoReserve.size} " +
+                            "plan=${when { videoPlan == null -> "none"; videoPlan?.ready == true -> "ready"; else -> "preparing" }}")
                 }
                 prepareUpcomingVideo(config, videoSettings)
+                fillVideoReserve(videoSettings)
 
                 val activeRemoteImages = discovery.urls
 
@@ -1645,7 +1827,6 @@ class MyDreamService : DreamService() {
         volumeSessionClosed = true
         volumeOverlay?.update(null)
         volumeOverlay = null
-        startupRecorder?.recordEnded(System.currentTimeMillis())
         val session = musicSession
         musicSession = null
         if (session != null) session.end()
@@ -1654,6 +1835,9 @@ class MyDreamService : DreamService() {
             controller?.stopSession()
             controller?.restore(safe = true)
         }
+        // Ordered after the session's dispatch-gate protected terminal transition (Correction R2)
+        // so a recovery attempt committed just before the end is recorded before the end marker.
+        startupRecorder?.recordEnded(System.currentTimeMillis())
     }
 
     override fun onDreamingStopped() {

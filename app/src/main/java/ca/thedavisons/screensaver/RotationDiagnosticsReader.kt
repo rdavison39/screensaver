@@ -314,6 +314,8 @@ internal object RotationDiagnosticsReader {
             sessionDecoderReady = live?.decoderReady, sessionComplete = live?.completed,
             sessionPartial = live?.partial, sessionUnknown = live?.unknownPositions,
             sessionFallback = live?.fallbackPresentations, preparationReasons = live?.preparationReasons,
+            reserveReady = live?.reserveReady, reservePreparing = live?.reservePreparing,
+            substitutions = live?.substitutions, relocations = live?.relocations,
             persistedStateAvailable = persisted
         )
     }

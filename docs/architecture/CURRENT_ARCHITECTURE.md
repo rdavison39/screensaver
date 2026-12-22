@@ -1,6 +1,6 @@
 # Current ScreenSaver architecture
 
-**Reading guide:** The current installed and owner-accepted application is R6-R12, `2.10.2-r6-r12` / 53. The consolidated section at the end describes its release architecture. Earlier sections are historical milestones and may describe superseded behavior. See the [release record](../testing/R6_R12_53_RELEASE.md).
+**Reading guide:** The current installed and owner-accepted operational release is R6-R14, `2.10.4-r6-r14` / 55. The consolidated R6-R14 section at the end describes its release architecture (DEF-031 video rotation reliability, DEF-032 Spotify diagnostic ordering, carrying the R6-R13 Correction R2 Spotify monitoring work). Earlier sections are historical milestones and may describe superseded behavior. See the [release record](../testing/R6_R14_55_RELEASE.md).
 
 ## Sprint 3 Build 002
 
@@ -225,3 +225,162 @@ System Health header and Phase 3 measures deltas from a post-qualification basel
 
 See [R6-R12 requirements](../requirements/SPRINT_012_BUILD_001_R6_R12.md), [acceptance record](../testing/SPRINT_012_BUILD_001_R6_R12_ACCEPTANCE.md), [acceptance-script correction](../testing/R6_R12_53_ACCEPTANCE_SCRIPT_CORRECTION.md) and the [defect register](../investigations/SPRINT_010_DEFECT_REGISTER.md).
 
+## R6-R13 (54) candidate architecture — Spotify playback monitoring and bounded recovery
+
+The R6-R13 candidate (versionCode 54, `2.10.3-r6-r13`; superseded as the installed build by R6-R14,
+which carries this architecture) keeps the
+R6-R12 media, volume, video, rotation, settings and Pi architecture and changes only the existing
+Spotify playback monitor inside `SpotifyMusicSession` plus its bounded diagnostics. No new service,
+worker or process is introduced. See the [R6-R13 requirements](../requirements/SPRINT_013_BUILD_001_R6_R13.md),
+[traceability record](../testing/SPRINT_013_BUILD_001_R6_R13_TRACEABILITY.md) and
+[DEF-030 investigation](../investigations/DEF_030_SPOTIFY_PLAYBACK_MONITORING_20261221.md).
+
+- **Pure policy (`SpotifyWatchdog`).** A JVM-testable, synchronized state machine classifies each
+  read (`SpotifyWatchClass`: playing, stalled/frozen progress, paused, no active player, other
+  device, other context, authorization, rate limit, unreachable, API error) and returns an
+  owner-friendly status plus at most one bounded action (`SpotifyRecoveryAction`: none, resume
+  play, context restart). It keeps the existing 60 s cadence, adds one confirmation check about
+  15 s after a suspected interruption, counts one interruption per episode, and enforces the
+  recovery policy: maximum two attempts per screensaver session, at least five minutes between
+  attempts, automatic recovery disabled for the session after an unsuccessful or unconfirmed
+  attempt, no commands for another device/playlist context, owner pause, music switched off,
+  account change, authentication/network/rate-limit failures, or ambiguous ownership. A context
+  restart (Spotify reports no active player) additionally requires recent owned playback (Correction
+  R1: within **120 seconds**, originally 30 minutes) and, in the session, a `/me/player/devices` check
+  that the intended TV is still available and no other device is active. `SpotifyPlayback` now
+  carries `progress_ms` and `duration_ms`; progress advance/reset and track change avoid false stall
+  detection.
+- **Reliable loop (`MonitorLoop`).** Wraps the existing main-looper `Handler` ticks; exceptions are
+  recorded and the normal tick is always rescheduled (unless stopped), re-entrant or duplicate
+  ticks are ignored, a busy operation retries the tick after 5 s without overlapping the serialized
+  Spotify worker, and `stop()` clears both timers and prevents late callbacks from restarting
+  monitoring when the dream ends.
+- **Diagnostics.** The existing bounded `no_backup/startup-music-history.json` (20 sessions / 24 KB /
+  30 days) gains monitoring fields (status, checks, last check/success, last observed state,
+  interruptions with timestamps and kind, recovery attempts/times/results, monitoring exceptions,
+  API failure/rate-limit events) and up to 10 recent monitor events (≤96 characters each). Old
+  records decode with defaults; existing startup fields and limits are unchanged; no credentials or
+  tokens are stored.
+- **System Health and export.** The existing Spotify component detail pane (same diagram,
+  navigation, styling and authorization/connectivity health semantics) gains owner-friendly playback
+  monitoring rows (status, 60 s/15 s interval, checks, last observed playback, monitored session
+  duration, interruptions, recovery attempts, last interruption, last recovery result, suspended
+  reason, exceptions, recent events) and a `Playback device` row. The diagnostic export includes
+  the same rows with their timestamps.
+
+### Correction R1 (2026-12-22)
+
+The independent review of the original R6-R13 candidate returned FAIL; Correction R1 keeps the same
+release identity and corrects four findings (record: [R6_R13_54_CORRECTION_R1.md](../testing/R6_R13_54_CORRECTION_R1.md)).
+
+- **Recovery orchestration (`SpotifyPlaybackMonitor`).** The monitor logic moved out of the Android
+  session into a JVM-testable production class (`SpotifyPlaybackMonitor.kt`) wired to the session
+  through narrow ports (Spotify actions through the existing `SpotifyOperationReport`, session state
+  as an immutable snapshot with a lifecycle generation, diagnostics sink to the existing recorder).
+  `SpotifyMusicSession` only supplies the Handler timers (`MonitorTickKind`: normal 60 s,
+  interruption confirmation 15 s, recovery verification 15 s), the volatile session state and the
+  `SpotifyAudio` calls. No new service, worker or process; the main UI thread is never blocked.
+- **Fresh revalidation before every automatic command.** Immediately before a resume or context
+  restart the orchestration revalidates session, lifecycle generation, account, music-enabled and
+  playback-requested state, obtains a fresh `/me/player` read (plus a fresh `/me/player/devices` check
+  and a second fresh playback read for a context restart), verifies the owned TV and playlist
+  context, and suppresses the command (without consuming an attempt) when ownership is ambiguous or
+  conflicting. Attempts are consumed only at the moment the command is issued. Stale asynchronous
+  responses after session end, account change, music-off, owner pause or playlist change are
+  discarded. Residual limitation: Spotify has no atomic ownership compare-and-set, so an external
+  client can still change playback between the fresh read and command acceptance.
+- **Progress-confirmed recovery.** `verifyRecovery` was removed: a pending attempt is confirmed only
+  by bounded follow-up reads (15 s interval, 90 s window) showing owned playback on the TV and
+  playlist with advancing progress or a valid track transition (first owned playing read after a
+  context restart becomes the reference). Expiry or conflicting playback records the attempt as
+  unconfirmed, disables further automatic recovery for the session and continues passive monitoring;
+  two attempts and the five-minute spacing are preserved.
+- **120-second ownership window.** The previous-ownership validity window for a no-player restart is
+  120 s (`SpotifyWatchdog.OWNERSHIP_WINDOW_MS`) and ownership evidence is invalidated immediately by
+  conflicting device/context, owner pause, music off, account change or session termination.
+- **Monitoring freshness and terminal status.** `StartupMusicSession` gains the optional
+  `monitorStateAt` timestamp (backward compatible). System Health distinguishes Current, Stale,
+  Monitoring stopped, Screensaver session ended and Unavailable (`MonitorFreshness`, 75 s evidence
+  convention like `SpotifyReading.recent`), prefixes stale rows with `Stale · ` and adds a
+  `Monitoring freshness` row; the diagnostic export includes it. The recorder ignores late monitor
+  writes after the terminal `stopped` status or the session end, so a late worker write cannot
+  overwrite the terminal status. Storage limits (20 sessions / 24 KB / 30 days / 10 events) are
+  unchanged.
+- **Tests.** `R6R13CorrectionR1Test` drives the production orchestration and lifecycle with mocked
+  Spotify responses, a controlled clock and timer map, and the real persisted recorder behind a
+  queued single-thread dispatcher; focused 3 suites / 44 tests and full host regression 46 suites /
+  338 tests (337 passed, 1 known skip) pass.
+
+### Correction R2 (2026-12-22)
+
+The independent re-review of Correction R1 returned FAIL: original findings 2-4 closed, finding 1
+partially closed, plus a new late recovery-summary finding and a low documentation count error.
+Correction R2 keeps the same release identity (record:
+[R6_R13_54_CORRECTION_R2.md](../testing/R6_R13_54_CORRECTION_R2.md)).
+
+- **Command-dispatch boundary.** `SpotifyPlaybackMonitor` owns a `dispatchGate`. The final local
+  eligibility revalidation, the attempt consumption, the attempt diagnostic and the committed
+  monitor record form one `synchronized` critical section (`SpotifyPlaybackMonitor.kt:429`); the
+  Spotify command itself is issued after the gate is released, so the gate is never held across
+  network I/O and the main UI thread never waits for Spotify. Every local lifecycle transition in
+  `SpotifyMusicSession` (session end, account switch, music off, intentional overlay pause, manual
+  play, playlist start, renewal start) runs inside `monitor.lifecycle { ... }`, so the volatile
+  state mutation and the monitor notification are atomic with respect to the commit; the monitor's
+  own lifecycle methods take the same reentrant gate.
+- **Race categories.** A lifecycle transition that wins the gate suppresses the command without
+  consuming an attempt. A transition after the commit is a command that was already dispatched
+  (cannot be recalled); its attempt is recorded before the gate is released and verification is
+  cancelled. External Spotify clients can still change playback between the fresh read and command
+  acceptance; the API has no ownership compare-and-set and no atomicity is claimed.
+- **Terminal write ordering.** `MyDreamService.closeVolumeSession` records the session end marker
+  after `session.end()`, so the gate-protected terminal `stopped` transition precedes the end marker
+  and a recovery attempt committed just before the end keeps its historical record ahead of it.
+- **Recovery-summary guards.** `recordRecoveryAttempt` and `recordRecoveryResult` ignore writes once
+  the session is terminal; `watchRecoveryText` renders an unconfirmed `requested` recovery in an
+  ended session as "Recovery requested - session ended before confirmation" rather than an active
+  recovery.
+- **Tests.** `R6R13CorrectionR2Test` adds 12 integration tests: four real two-thread dispatch-boundary
+  race tests (termination, intentional pause, music off, account change), lifecycle-wins-boundary
+  suppression, four `onCommand` command-boundary tests, late recovery-summary writes, ended-session
+  display, and a two-attempt/five-minute-spacing orchestration test; the six initial failures against
+  the Correction R1 code are retained. Focused 4 suites / 56 tests and full host regression 47
+  suites / 350 tests (349 passed, 1 known skip) pass.
+
+
+## R6-R14 (55) release architecture — video rotation reliability (installed and owner-accepted, 2026-12-22)
+
+R6-R14 keeps the R6-R13 media, diagnostic and Spotify architecture and corrects the automatic video
+rotation pipeline in `MyDreamService` (DEF-031; no Pi change). The photo cadence is no longer reset
+when a due boundary falls back to a photograph or an attempt fails: `VideoCadence.boundaryMissed()`
+keeps the video due and counts fallback photographs; only a presented video, a settings/source
+change or teardown resets it. `VideoReserve` (new, `VideoReserve.kt`) keeps a bounded reserve of up
+to `VIDEO_RESERVE_AHEAD = 2` prepared or preparing automatic plans ahead of the active plan, filled
+by `fillVideoReserve` with one preparation job at a time while videos and photographs run. Each
+reserve entry holds its own `VideoRotation` reservation (the held set includes the reserve), so
+unseen-first variety, deferral, quarantine and cycle rules are unchanged. `chooseReserve` prefers a
+ready entry over an in-progress one and reports invalid entries for release; `adoptReserve` adopts
+the plan with the segment window chosen when it was prepared (no redraw), `adoptDueReadyReserve`
+promotes a ready entry after a failure or when a reserve preparation finishes while a video is due,
+and `substituteSlowPlan` replaces a still-preparing intended plan with a ready entry at a due
+boundary while keeping the slow plan in the reserve. `stopVideo`, inventory/source changes and
+teardown release every reserve entry; the clip cache allows `CLIP_LIMIT * (VIDEO_RESERVE_AHEAD + 2)`
+and stale clips older than 180 s are deleted before a download. Test modes keep their own single
+ahead preparation. `VideoPrepClient.resolvedSegmentStart` accepts a relocated automatic segment
+(when the requested window exceeds the measured source duration) with its actual start; saved
+replays still require their start and the reported source duration corrects the inventory.
+Diagnostics add `opportunity_fallback`, `reserve_dropped`, `reserve_substituted`, `reserve_promoted`,
+`segment_relocated`, asset/`reserve=` details, and System Health session rows for prepared reserve,
+substitutions and relocated segments. `R6R14VideoRotationTest` adds 17 tests; full host regression is
+48 suites / 367 tests (366 passed, 1 known skip). Installed on the Sony Bravia on 2026-12-22 with
+installation and version verification PASS; owner operational acceptance granted 2026-12-22 (formal
+30-minute diagnostic run, ≥95% opportunity target and individual Spotify acceptance scenarios remain
+unmeasured). See the [R6-R14 release record](../testing/R6_R14_55_RELEASE.md), [correction
+record](../testing/R6_R14_55_VIDEO_ROTATION.md) and
+[DEF-031](../investigations/DEF_031_VIDEO_ROTATION_RELIABILITY_20261222.md).
+
+**DEF-032 (R6-R14 regression finding).** `SpotifyPlaybackMonitor.persist` now takes its watchdog
+snapshot and submits the monitor record and overlay text under the same `dispatchGate` used by the
+command commit and the session lifecycle transitions, so a snapshot taken before a concurrent
+pause/music-off/account-change/session-end transition cannot overwrite the persisted lifecycle
+status with a stale `recovering` record. The sink only enqueues; no I/O is held under the gate.
+All other R6-R13 Spotify behaviour is unchanged.

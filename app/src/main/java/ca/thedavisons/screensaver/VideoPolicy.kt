@@ -7,12 +7,22 @@ import ca.thedavisons.screensaver.immich.PhotoSource
 internal class VideoCadence {
     private var count = 0
     private val display = mutableSetOf<String>()
+    /** Due boundaries that passed without a presented video since the last reset (R6-R14 FR-05). */
+    var fallbackPhotos = 0
+        private set
     // Called only for a newly selected photograph, not for history replay or a retry tick.
     fun beginPhotoDisplay() { display.clear() }
     fun visible(id: String, fresh: Boolean) { if (fresh && display.add(id)) count++ }
     fun due(every: Int): Boolean = count >= every
     fun lookahead(every: Int, photos: Int): Boolean = count >= (every - photos).coerceAtLeast(1)
-    fun reset() { count = 0; display.clear() }
+
+    /**
+     * A due boundary passed without a presented video (R6-R14 FR-01/FR-05). The video remains due:
+     * photographs keep advancing and the next prepared video presents at the next photo boundary.
+     * Only [reset] — a presented video, a settings/source change or teardown — clears the due state.
+     */
+    fun boundaryMissed() { fallbackPhotos++ }
+    fun reset() { count = 0; display.clear(); fallbackPhotos = 0 }
 }
 
 internal data class VideoSelection(val albums: Set<String>?, val peopleOnly: Boolean)

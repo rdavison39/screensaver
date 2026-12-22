@@ -268,6 +268,9 @@ internal fun createSystemHealth(
                 put("Playback observation",evidence[SpotifySignal.PLAYBACK]?.detail(clock()) ?: "No current player measurement")
                 put("Track controls",evidence[SpotifySignal.CONTROLS]?.detail(clock()) ?: "No track control observed")
                 val startupSessions=runCatching { MediaDiagnostics.startupStore(context).read() }.getOrElse { emptyList() }
+                val latestSession=startupSessions.firstOrNull()
+                put("Playback device",if (SpotifyAudio.connected(context)) SpotifyAudio.deviceName(context) else "Not configured")
+                StartupMusicDiagnostics.monitorFields(latestSession, clock()).forEach { (k,v) -> put(k,v) }
                 StartupMusicDiagnostics.fields(startupSessions,0).forEach { (k,v) ->
                     put(if (k=="Selected music startup") k else "Music startup · $k",v)
                 }

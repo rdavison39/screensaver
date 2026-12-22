@@ -1,5 +1,9 @@
 # FOR-NEXT-SPRINT
 
+> Historical handover (SPRINT_004 baseline, December 2026). The installed and owner-accepted
+> operational release is now R6-R14 (55) `2.10.4-r6-r14` — see `docs/testing/R6_R14_55_RELEASE.md`
+> and `working_files/CURRENT_STATUS.md`. No new sprint or build is implied by this file.
+
 ## CURRENT HANDOVER - SPRINT_004
 
 Prepared December 1, 2026.

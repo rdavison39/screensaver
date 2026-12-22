@@ -384,7 +384,9 @@ internal object SpotifyAudio {
         val s = api(c,"/me/player") ?: return null
         val item = s.optJSONObject("item"); val artists = item?.optJSONArray("artists")
         val names = if (artists == null) "" else (0 until artists.length()).mapNotNull { artists.optJSONObject(it)?.optString("name") }.joinToString(", ")
-        return SpotifyPlayback(s.optJSONObject("device")?.optString("id").orEmpty(),s.optJSONObject("context")?.optString("uri").orEmpty(),s.optBoolean("is_playing"),item?.optString("name").orEmpty(),names,s.optString("repeat_state"), if(s.has("shuffle_state") && !s.isNull("shuffle_state")) s.optBoolean("shuffle_state") else null)
+        val progress = if (s.has("progress_ms") && !s.isNull("progress_ms")) s.optLong("progress_ms", -1L) else -1L
+        val duration = if (item != null && item.has("duration_ms") && !item.isNull("duration_ms")) item.optLong("duration_ms", -1L) else -1L
+        return SpotifyPlayback(s.optJSONObject("device")?.optString("id").orEmpty(),s.optJSONObject("context")?.optString("uri").orEmpty(),s.optBoolean("is_playing"),item?.optString("name").orEmpty(),names,s.optString("repeat_state"), if(s.has("shuffle_state") && !s.isNull("shuffle_state")) s.optBoolean("shuffle_state") else null, progress.takeIf { it >= 0 }, duration.takeIf { it >= 0 })
     }
     private fun deviceQuery(id: String) = "device_id=" + java.net.URLEncoder.encode(id,"UTF-8")
     fun resolveTarget(c: Context): SpotifyDevice {

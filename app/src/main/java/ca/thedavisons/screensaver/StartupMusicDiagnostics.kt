@@ -90,7 +90,41 @@ internal data class StartupMusicSession(
     val recoveryAt: Long? = null,
     val recoveryResult: String? = null,
     val recoveryDetail: String? = null,
-    val endedAt: Long? = null
+    val endedAt: Long? = null,
+    val monitorState: String? = null,
+    val monitorDetail: String? = null,
+    val monitorStateAt: Long? = null,
+    val monitorChecks: Int = 0,
+    val lastCheckAt: Long? = null,
+    val lastSuccessAt: Long? = null,
+    val lastPlaybackState: String? = null,
+    val lastPlaybackAt: Long? = null,
+    val interruptionsDetected: Int = 0,
+    val lastInterruptionAt: Long? = null,
+    val lastInterruptionKind: String? = null,
+    val watchRecoveryAttempts: Int = 0,
+    val watchRecoveryAt: Long? = null,
+    val watchRecoveryResult: String? = null,
+    val monitorExceptions: Int = 0,
+    val monitorEvents: List<String> = emptyList()
+)
+
+/** One persisted update from the playback monitor of an active screensaver session. */
+internal data class MonitorUpdate(
+    val at: Long,
+    val state: String?,
+    val detail: String?,
+    val classification: String?,
+    val checks: Int,
+    val lastCheckAt: Long?,
+    val lastSuccessAt: Long?,
+    val interruptions: Int,
+    val lastInterruptionAt: Long?,
+    val lastInterruptionKind: String?,
+    val recoveryAttempts: Int,
+    val lastRecoveryAt: Long?,
+    val lastRecoveryResult: String?,
+    val events: List<String> = emptyList()
 )
 /** Pure persistent store: atomic replacement, 20 sessions, 24 KB, 30 days. */
 internal class StartupMusicStore(
@@ -102,6 +136,7 @@ internal class StartupMusicStore(
         const val MAX_SESSIONS = 20
         const val MAX_BYTES = 24 * 1024
         const val MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000
+        const val MAX_MONITOR_EVENTS = 10
         const val FILE_NAME = "startup-music-history.json"
         private const val futureToleranceMs = 5 * 60 * 1000L
     }
@@ -233,6 +268,24 @@ internal class StartupMusicStore(
         s.recoveryResult?.let { put("recoveryResult", DiagnosticsSanitize.text(it, 40)) }
         s.recoveryDetail?.let { put("recoveryDetail", DiagnosticsSanitize.text(it, 200)) }
         s.endedAt?.let { put("endedAt", it) }
+        s.monitorState?.let { put("monitorState", DiagnosticsSanitize.text(it, 40)) }
+        s.monitorDetail?.let { put("monitorDetail", DiagnosticsSanitize.text(it, 200)) }
+        s.monitorStateAt?.let { put("monitorStateAt", it) }
+        if (s.monitorChecks > 0) put("monitorChecks", s.monitorChecks)
+        s.lastCheckAt?.let { put("lastCheckAt", it) }
+        s.lastSuccessAt?.let { put("lastSuccessAt", it) }
+        s.lastPlaybackState?.let { put("lastPlaybackState", DiagnosticsSanitize.text(it, 24)) }
+        s.lastPlaybackAt?.let { put("lastPlaybackAt", it) }
+        if (s.interruptionsDetected > 0) put("interruptionsDetected", s.interruptionsDetected)
+        s.lastInterruptionAt?.let { put("lastInterruptionAt", it) }
+        s.lastInterruptionKind?.let { put("lastInterruptionKind", DiagnosticsSanitize.text(it, 24)) }
+        if (s.watchRecoveryAttempts > 0) put("watchRecoveryAttempts", s.watchRecoveryAttempts)
+        s.watchRecoveryAt?.let { put("watchRecoveryAt", it) }
+        s.watchRecoveryResult?.let { put("watchRecoveryResult", DiagnosticsSanitize.text(it, 24)) }
+        if (s.monitorExceptions > 0) put("monitorExceptions", s.monitorExceptions)
+        if (s.monitorEvents.isNotEmpty()) put("monitorEvents", JSONArray().also { rows ->
+            s.monitorEvents.takeLast(MAX_MONITOR_EVENTS).forEach { rows.put(DiagnosticsSanitize.text(it, 96) ?: "") }
+        })
     }
 
     private fun decode(o: JSONObject): StartupMusicSession? {
@@ -264,8 +317,27 @@ internal class StartupMusicStore(
             verificationReads = o.optInt("verificationReads", 0).coerceAtLeast(0),
             recoveryAttempts = o.optInt("recoveryAttempts", 0).coerceAtLeast(0),
             recoveryAt = long("recoveryAt"), recoveryResult = str("recoveryResult", 40),
-            recoveryDetail = str("recoveryDetail", 200), endedAt = long("endedAt")
+            recoveryDetail = str("recoveryDetail", 200), endedAt = long("endedAt"),
+            monitorState = str("monitorState", 40), monitorDetail = str("monitorDetail", 200), monitorStateAt = long("monitorStateAt"),
+            monitorChecks = o.optInt("monitorChecks", 0).coerceAtLeast(0), lastCheckAt = long("lastCheckAt"),
+            lastSuccessAt = long("lastSuccessAt"), lastPlaybackState = str("lastPlaybackState", 24),
+            lastPlaybackAt = long("lastPlaybackAt"),
+            interruptionsDetected = o.optInt("interruptionsDetected", 0).coerceAtLeast(0),
+            lastInterruptionAt = long("lastInterruptionAt"), lastInterruptionKind = str("lastInterruptionKind", 24),
+            watchRecoveryAttempts = o.optInt("watchRecoveryAttempts", 0).coerceAtLeast(0),
+            watchRecoveryAt = long("watchRecoveryAt"), watchRecoveryResult = str("watchRecoveryResult", 24),
+            monitorExceptions = o.optInt("monitorExceptions", 0).coerceAtLeast(0),
+            monitorEvents = monitorEvents(o.optJSONArray("monitorEvents"))
         )
+    }
+
+    private fun monitorEvents(array: JSONArray?): List<String> {
+        if (array == null) return emptyList()
+        val list = mutableListOf<String>()
+        for (i in 0 until minOf(array.length(), MAX_MONITOR_EVENTS * 2)) {
+            DiagnosticsSanitize.text(array.optString(i), 96)?.let { list += it }
+        }
+        return list.takeLast(MAX_MONITOR_EVENTS)
     }
 }
 
@@ -336,6 +408,7 @@ internal class StartupMusicRecorder(
 
     fun recordObservation(playing: Boolean?, at: Long, reads: Int, initialVerification: Boolean = false) {
         update { s ->
+            if (terminal(s)) return@update s
             val observed = when (playing) { true -> "playing"; false -> "paused"; null -> "no_player" }
             val base = s.copy(observedPlayback = observed, observedAt = at,
                 verificationReads = maxOf(s.verificationReads, reads))
@@ -357,21 +430,102 @@ internal class StartupMusicRecorder(
         }
     }
 
+    /**
+     * Records a dispatched automatic (or manual) recovery attempt. Late asynchronous writes after
+     * the terminal monitoring status or the session end are ignored (Correction R2, finding 2);
+     * a legitimate attempt committed before the session became terminal is preserved.
+     */
     fun recordRecoveryAttempt(at: Long, detail: String) {
-        update {
-            it.copy(recoveryAttempts = it.recoveryAttempts + 1, recoveryAt = at,
+        update { s ->
+            if (terminal(s)) s
+            else s.copy(recoveryAttempts = s.recoveryAttempts + 1, recoveryAt = at,
                 recoveryResult = "recovery_requested", recoveryDetail = DiagnosticsSanitize.text(detail, 200))
         }
     }
 
+    /** Records a recovery result while the session is active; late results cannot change a terminal session. */
     fun recordRecoveryResult(at: Long, resumed: Boolean, detail: String?) {
-        update {
-            it.copy(recoveryAt = at, recoveryResult = if (resumed) "resume_accepted" else "resume_failed",
+        update { s ->
+            if (terminal(s)) s
+            else s.copy(recoveryAt = at, recoveryResult = if (resumed) "resume_accepted" else "resume_failed",
                 recoveryDetail = DiagnosticsSanitize.text(detail, 200))
         }
     }
 
     fun recordEnded(at: Long = clock()) { update { it.copy(endedAt = at) } }
+
+    /** True once the monitoring status is terminal for this session (stopped or the session ended). */
+    private fun terminal(s: StartupMusicSession): Boolean =
+        s.monitorState == SpotifyWatchStatus.STOPPED.code || s.endedAt != null
+
+    /**
+     * Stores one playback-monitor update for this session, keeping a bounded recent event list.
+     * Late asynchronous writes after the terminal status (stopped) or the session end are ignored
+     * so they can never overwrite the terminal monitoring status (Correction R1, Finding 4).
+     */
+    fun recordMonitor(u: MonitorUpdate) {
+        update { s ->
+            if (terminal(s)) s else s.copy(
+                monitorState = u.state?.let { DiagnosticsSanitize.identifier(it) },
+                monitorDetail = DiagnosticsSanitize.text(u.detail, 200),
+                monitorStateAt = u.at,
+                monitorChecks = u.checks.coerceAtLeast(0),
+                lastCheckAt = u.lastCheckAt,
+                lastSuccessAt = u.lastSuccessAt,
+                lastPlaybackState = u.classification?.let { DiagnosticsSanitize.identifier(it) },
+                lastPlaybackAt = u.classification?.let { u.at },
+                interruptionsDetected = u.interruptions.coerceAtLeast(0),
+                lastInterruptionAt = u.lastInterruptionAt,
+                lastInterruptionKind = u.lastInterruptionKind?.let { DiagnosticsSanitize.identifier(it) },
+                watchRecoveryAttempts = u.recoveryAttempts.coerceAtLeast(0),
+                watchRecoveryAt = u.lastRecoveryAt,
+                watchRecoveryResult = u.lastRecoveryResult?.let { DiagnosticsSanitize.identifier(it) },
+                monitorEvents = appendMonitorEvents(s.monitorEvents, u.at, u.events)
+            )
+        }
+    }
+
+    /**
+     * Stores a status change that occurred without a Spotify request (begin, end, music off).
+     * After the terminal stopped status no further status write is accepted; after the session
+     * ended only the stopped transition itself is accepted.
+     */
+    fun recordWatchStatus(state: String, detail: String?, at: Long = clock(), event: String? = null) {
+        update { s ->
+            val stopped = state == SpotifyWatchStatus.STOPPED.code
+            when {
+                s.monitorState == SpotifyWatchStatus.STOPPED.code -> s
+                s.endedAt != null && !stopped -> s
+                else -> s.copy(
+                    monitorState = DiagnosticsSanitize.identifier(state) ?: s.monitorState,
+                    monitorDetail = DiagnosticsSanitize.text(detail, 200),
+                    monitorStateAt = at,
+                    monitorEvents = appendMonitorEvents(s.monitorEvents, at, if (event == null) emptyList() else listOf(event))
+                )
+            }
+        }
+    }
+
+    /** Records a recoverable monitoring exception. Only the safe class name/code is stored. */
+    fun recordMonitorException(code: String, at: Long = clock()) {
+        val safe = DiagnosticsSanitize.identifier(code) ?: "monitor_error"
+        update { s ->
+            if (terminal(s)) s else s.copy(
+                monitorExceptions = s.monitorExceptions + 1,
+                monitorEvents = appendMonitorEvents(s.monitorEvents, at, listOf("exception:$safe"))
+            )
+        }
+    }
+
+    private fun appendMonitorEvents(existing: List<String>, at: Long, events: List<String>): List<String> {
+        if (events.isEmpty()) return existing
+        val added = events.mapNotNull { code ->
+            val safe = DiagnosticsSanitize.text(code, 80) ?: return@mapNotNull null
+            DiagnosticsSanitize.text("$at|$safe", 96)
+        }
+        if (added.isEmpty()) return existing
+        return (existing + added).takeLast(StartupMusicStore.MAX_MONITOR_EVENTS)
+    }
 }
 
 /** Human-readable startup diagnostics shared by System Health and the export. */
@@ -489,6 +643,172 @@ internal object StartupMusicDiagnostics {
         )
     }
 
+    private fun classLabel(code: String?): String = SpotifyWatchClass.from(code)?.label ?: (code ?: "Unknown")
+
+    fun eventLabel(entry: String): String {
+        val idx = entry.indexOf('|')
+        val at = if (idx > 0) entry.substring(0, idx).toLongOrNull() else null
+        val code = if (idx > 0) entry.substring(idx + 1) else entry
+        val time = at?.let { DiagnosticTime.format(it) } ?: "Time not recorded"
+        return "$time — ${eventCodeLabel(code)}"
+    }
+
+    fun eventCodeLabel(code: String): String = when {
+        code == "playing" -> "Playback observed"
+        code == "recovered" -> "Playback successfully recovered"
+        code == "recovery_unconfirmed" -> "Recovery not confirmed; automatic recovery disabled"
+        code == "recovery_failed" -> "Recovery request failed; automatic recovery disabled"
+        code == "monitor_stopped" -> "Monitoring stopped — screensaver ended"
+        code.startsWith("confirmation:") -> "Playback interruption suspected (${classLabel(code.removePrefix("confirmation:")).lowercase()}); confirmation check scheduled"
+        code.startsWith("interruption:") -> "Interruption confirmed: ${classLabel(code.removePrefix("interruption:"))}"
+        code.startsWith("recovery:") -> "Recovery requested: " + when (code.removePrefix("recovery:")) {
+            "resume_play" -> "resume playback on the TV"; "restart_context" -> "playlist restart on the TV"; else -> code.removePrefix("recovery:") }
+        code.startsWith("suppressed:") -> "Recovery suppressed: " + when (code.removePrefix("suppressed:")) {
+            "owner_paused" -> "music intentionally paused"
+            "music_off" -> "music switched off"
+            "limit_reached" -> "recovery limit reached"
+            "spacing" -> "minimum spacing between attempts"
+            "recovery_disabled" -> "previous recovery not confirmed"
+            "ambiguous" -> "playback ownership ambiguous"
+            "other_device" -> "another device is playing"
+            "other_context" -> "a different playlist is playing"
+            "tv_unavailable" -> "TV not available to Spotify"
+            "device_changed" -> "TV Spotify device changed"
+            "stale" -> "the screensaver session changed before the command"
+            "already_playing" -> "playback was already active"
+            "api_unavailable" -> "Spotify could not be read before the command"
+            "auth" -> "Spotify authorization was rejected"
+            "account_changed" -> "the Spotify account changed"
+            else -> code.removePrefix("suppressed:") }
+        code.startsWith("suspended:") -> "Recovery suspended: ${classLabel(code.removePrefix("suspended:"))}"
+        code.startsWith("api_failure:") -> "Playback check failed: ${classLabel(code.removePrefix("api_failure:"))}"
+        code.startsWith("exception:") -> "Monitoring error recovered: ${code.removePrefix("exception:")}"
+        else -> code
+    }
+
+    /** Monitoring freshness categories shown in System Health (Correction R1, Finding 4). */
+    enum class MonitorFreshness(val label: String) {
+        CURRENT("Current"),
+        STALE("Stale"),
+        STOPPED("Monitoring stopped"),
+        SESSION_ENDED("Screensaver session ended"),
+        UNAVAILABLE("Unavailable")
+    }
+
+    /**
+     * Freshness of persisted monitoring information. Reuses the existing 75 s evidence convention
+     * (`SpotifyReading.recent`: the 60 s cadence plus a 15 s grace) so an unclean stop cannot show
+     * old monitoring status as current.
+     */
+    const val MONITOR_FRESH_MS = 75_000L
+
+    fun monitorFreshness(s: StartupMusicSession?, now: Long = System.currentTimeMillis()): MonitorFreshness {
+        if (s == null) return MonitorFreshness.UNAVAILABLE
+        if (s.monitorState == SpotifyWatchStatus.STOPPED.code) return MonitorFreshness.STOPPED
+        if (s.endedAt != null) return MonitorFreshness.SESSION_ENDED
+        if (s.monitorState == null) return MonitorFreshness.UNAVAILABLE
+        // Latest monitoring activity: the last playback check or the last status-only update (for
+        // example while music is switched off and the monitor records status without requests).
+        val at = listOfNotNull(s.lastCheckAt, s.lastSuccessAt, s.monitorStateAt).maxOrNull() ?: s.startedAt
+        return if (now - at in 0..MONITOR_FRESH_MS) MonitorFreshness.CURRENT else MonitorFreshness.STALE
+    }
+
+    fun freshnessText(s: StartupMusicSession?, now: Long = System.currentTimeMillis()): String {
+        val last = s?.lastCheckAt ?: s?.lastSuccessAt
+        return when (monitorFreshness(s, now)) {
+            MonitorFreshness.CURRENT -> "Current" + (last?.let { " — last playback check ${DiagnosticTime.format(it)}" }
+                ?: " — waiting for the first playback check")
+            MonitorFreshness.STALE -> "Stale — last playback check ${DiagnosticTime.format(last)}; monitoring may have stopped"
+            MonitorFreshness.STOPPED -> "Monitoring stopped — screensaver session ended" +
+                (last?.let { " — last playback check ${DiagnosticTime.format(it)}" } ?: "")
+            MonitorFreshness.SESSION_ENDED -> "Screensaver session ended" +
+                (last?.let { " — last playback check ${DiagnosticTime.format(it)}" } ?: "")
+            MonitorFreshness.UNAVAILABLE -> "Unavailable — no playback monitoring recorded"
+        }
+    }
+
+    fun monitorStatusText(s: StartupMusicSession?, now: Long = System.currentTimeMillis()): String {
+        val freshness = monitorFreshness(s, now)
+        if (s == null || s.monitorState == null) return when (freshness) {
+            MonitorFreshness.SESSION_ENDED -> "Screensaver session ended — no playback monitoring recorded"
+            MonitorFreshness.STOPPED -> "Monitoring stopped — no playback monitoring recorded"
+            else -> "Unavailable — no playback monitoring recorded"
+        }
+        val status = SpotifyWatchStatus.from(s.monitorState)
+        val text = status.label + (s.monitorDetail?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: "")
+        return when (freshness) {
+            MonitorFreshness.STALE -> "Stale · $text"
+            MonitorFreshness.SESSION_ENDED -> "$text · screensaver session ended"
+            else -> text
+        }
+    }
+
+    fun playbackStateText(s: StartupMusicSession?, now: Long = System.currentTimeMillis()): String {
+        val code = s?.lastPlaybackState ?: return "Unavailable — no playback state recorded"
+        val label = classLabel(code)
+        val at = s.lastPlaybackAt
+        val stale = at == null || now - at !in 0..MONITOR_FRESH_MS
+        return (if (stale) "Stale · " else "") + label + (at?.let { " — observed ${DiagnosticTime.format(it)}" } ?: "")
+    }
+
+    fun formatDuration(ms: Long?): String {
+        if (ms == null || ms < 0) return "Not recorded"
+        val total = ms / 1000
+        val h = total / 3600; val m = (total % 3600) / 60; val sec = total % 60
+        return if (h > 0) String.format(java.util.Locale.ROOT, "%d:%02d:%02d", h, m, sec)
+        else String.format(java.util.Locale.ROOT, "%d:%02d", m, sec)
+    }
+
+    fun sessionDurationText(s: StartupMusicSession?): String {
+        if (s == null) return "Not recorded"
+        val end = s.endedAt ?: s.lastCheckAt
+        if (end == null || end < s.startedAt) return "Not recorded"
+        val text = formatDuration(end - s.startedAt)
+        return if (s.endedAt != null) "$text — session ended" else "$text — to last playback check"
+    }
+
+    fun interruptionText(s: StartupMusicSession?): String {
+        val at = s?.lastInterruptionAt ?: return "None recorded"
+        val kind = s.lastInterruptionKind?.let { " — ${classLabel(it)}" } ?: ""
+        return DiagnosticTime.format(at) + kind
+    }
+
+    fun watchRecoveryText(s: StartupMusicSession?): String {
+        val result = s?.watchRecoveryResult
+        val ended = s?.endedAt != null || s?.monitorState == SpotifyWatchStatus.STOPPED.code
+        val label = when (result) {
+            "requested" -> if (ended) "Recovery requested - session ended before confirmation" else "Recovery requested"
+            "recovered" -> "Playback successfully recovered"
+            "unconfirmed" -> "Recovery unconfirmed - automatic recovery disabled"
+            "failed" -> "Recovery unsuccessful - automatic recovery disabled"
+            null -> "No automatic recovery attempted"
+            else -> result
+        }
+        return label + (s?.watchRecoveryAt?.let { " — ${DiagnosticTime.format(it)}" } ?: "")
+    }
+
+    fun monitorFields(s: StartupMusicSession?, now: Long = System.currentTimeMillis()): List<Pair<String, String>> {
+        val status = s?.monitorState?.let { SpotifyWatchStatus.from(it) }
+        val events = s?.monitorEvents.orEmpty().map { "• " + eventLabel(it) }.joinToString("\n")
+        return listOf(
+            "Playback monitoring" to monitorStatusText(s, now),
+            "Monitoring freshness" to freshnessText(s, now),
+            "Normal monitoring interval" to "Every 60 seconds; confirmation check about 15 seconds after a suspected interruption",
+            "Playback checks" to ((s?.monitorChecks ?: 0).toString() + " check(s)" +
+                (s?.lastSuccessAt?.let { " — last successful ${DiagnosticTime.format(it)}" } ?: "") +
+                (s?.lastCheckAt?.let { " — last ${DiagnosticTime.format(it)}" } ?: "")),
+            "Last observed playback" to playbackStateText(s, now),
+            "Session duration (monitored)" to sessionDurationText(s),
+            "Interruptions detected" to (s?.interruptionsDetected ?: 0).toString(),
+            "Last interruption" to interruptionText(s),
+            "Recovery attempts (monitor)" to "${s?.watchRecoveryAttempts ?: 0} of ${SpotifyWatchdog.MAX_RECOVERY_ATTEMPTS}",
+            "Last recovery result" to watchRecoveryText(s),
+            "Automatic recovery suspended" to (if (status?.suspendsRecovery() == true) (s?.monitorDetail?.takeIf { it.isNotBlank() } ?: status.label) else "No"),
+            "Monitoring exceptions" to (s?.monitorExceptions ?: 0).toString(),
+            "Recent playback monitor events" to events.ifBlank { "None recorded" }
+        )
+    }
+
     fun compactLine(s: StartupMusicSession): String {
         val result = when (s.initialResult) {
             "started" -> "Started"; "failed" -> "Failed"; "not_attempted" -> "Not attempted"
@@ -498,7 +818,7 @@ internal object StartupMusicDiagnostics {
         return DiagnosticTime.format(s.startedAt) + " - " + s.trigger + " - " + result + " - " + reason
     }
 
-    fun exportLines(sessions: List<StartupMusicSession>): List<String> {
+    fun exportLines(sessions: List<StartupMusicSession>, now: Long = System.currentTimeMillis()): List<String> {
         val lines = mutableListOf<String>()
         lines += "Music startup diagnostics (${sessions.size} of 20 retained; 30-day age limit)"
         if (sessions.isEmpty()) {
@@ -506,7 +826,11 @@ internal object StartupMusicDiagnostics {
             return lines
         }
         lines += "  " + heading(0, sessions.size)
-        fields(sessions, 0).drop(1).forEach { (k, v) -> lines += "  $k: $v" }
+        (fields(sessions, 0).drop(1) + monitorFields(sessions.firstOrNull(), now)).forEach { (k, v) ->
+            val parts = v.split("\n")
+            if (parts.size <= 1) lines += "  $k: $v"
+            else { lines += "  $k:"; parts.forEach { lines += "    $it" } }
+        }
         lines += "Recent music startups (newest first):"
         sessions.forEachIndexed { i, s -> lines += "  ${i + 1}. ${compactLine(s)}" }
         return lines

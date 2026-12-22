@@ -85,7 +85,9 @@ internal data class RotationStats(
     val incompatible: Int = 0,
     val discovered: Int = 0, val deferred: Int = 0,
     val footage: FootageStats = FootageStats(0,0,0),
-    val preparationReasons: Map<String,Int> = emptyMap()
+    val preparationReasons: Map<String,Int> = emptyMap(),
+    val reserveReady: Int = 0, val reservePreparing: Int = 0,
+    val substitutions: Int = 0, val relocations: Int = 0
 ) {
     val remaining get() = eligible?.takeIf { completeInventory && pending == 0 }?.let { (it-presented).coerceAtLeast(0) }
     fun detail(now: Long): Map<String,String> = buildMap {
@@ -103,6 +105,9 @@ internal data class RotationStats(
         put("This slideshow session","$failures preparation/playback failures · $fallbackPresentations fallback repeats")
         opportunities?.let { putAll(it.detail(opportunityPending)) }
         put("Distinct this session","$attempted attempted · $decoderReady admitted to decoder")
+        put("Prepared video reserve","$reserveReady ready · $reservePreparing preparing · capacity $VIDEO_RESERVE_AHEAD ahead")
+        put("Prepared-video substitutions (session)",substitutions.toString())
+        put("Relocated segments (session)",relocations.toString())
         put("Video outcomes this session","$completed complete · $partial partial · $unknownPositions source ranges unverified")
         val format = java.text.DateFormat.getDateTimeInstance()
         put("Footage history","${footage.videos} videos, ${footage.intervals} merged intervals, ${footage.coveredMs/1000} source seconds")

@@ -141,7 +141,7 @@ Clear-Host
 
 The script reads only package identity, the whitelisted `no_backup/startup-music-history.json`, `no_backup/recent-media-history.ndjson`, `no_backup/recent-media-stats.json` and `no_backup/screensaver-diagnostics.txt` files, existing logcat lines for the ScreenSaver tags (never `logcat -c`) and the `STREAM_MUSIC` excerpt. It never reads token, relay-key, pairing or credential preference files. R6-R11 adds 20 startup sessions (24 KB/30 days) and 500 recent presentations (256 KB/7 days) of bounded history.
 
-## R6-R12 (53) current installation, verification and recovery
+## R6-R12 (53) installation, verification and recovery (previous release)
 
 The installed package is `ca.thedavisons.screensaver`, versionCode **53** / `2.10.2-r6-r12` — the
 owner-accepted final operational release. It was installed in place on the Sony Bravia
@@ -212,4 +212,61 @@ Recovery: the previous operational release **R6-R11 (52) `2.10.2-r6-r11`** is pr
 `R6_R11_CORRECTION2-20261219-084051` candidate package. Rolling back would be a separately authorized
 downgrade with version-code and data-compatibility checks. Never uninstall or clear application data
 as a routine upgrade or recovery step; keep APKs and signing material outside Git.
+
+## R6-R14 (55) current installation, verification and recovery
+
+The installed and owner-accepted operational release is `ca.thedavisons.screensaver`, versionCode
+**55** / `2.10.4-r6-r14`, installed in place with `adb install -r` on the Sony Bravia
+(`192.168.0.38:5555`) on 2026-12-22, keeping the existing v2 signing certificate. Installation and
+version verification passed. Reviewed APK:
+`working_files/candidates/R6_R14_55_CANDIDATE-20261222-142641/app-debug.apk`, 24,623,181 bytes,
+SHA-256 **`a0da37db4d710f67cec4a22c1a52b852a7b8e8898a0b00040b76088617a9de5a`** (v2 signer
+`a4209209ae31461cfca8cae3d6493998a583afb9346e946d3ca5910f23ffc564`). See the
+[release record](../testing/R6_R14_55_RELEASE.md) for the defect closeout, owner operational
+acceptance and unmeasured items. R6-R14 corrects DEF-031 (video rotation reliability) and DEF-032
+(Spotify diagnostic ordering) and carries the R6-R13 Correction R2 Spotify monitoring work. No Pi
+change is required. No installation is authorized by this documentation alone.
+
+Read-only identity check (no TV or app changes; pulls the installed APK to a local temporary file for
+hashing, then removes it):
+
+```powershell
+Clear-Host
+$adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
+$tv = '192.168.0.38:5555'
+& $adb -s $tv shell dumpsys package ca.thedavisons.screensaver | Select-String 'versionCode|versionName|firstInstallTime|lastUpdateTime'
+$apkPath = ((& $adb -s $tv shell pm path ca.thedavisons.screensaver) -replace '^package:','').Trim()
+$tmp = Join-Path $env:TEMP 'screensaver-installed-check.apk'
+& $adb -s $tv pull $apkPath $tmp | Out-Null
+(Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash
+Remove-Item -LiteralPath $tmp -Force
+```
+
+The expected on-device APK SHA-256 is `a0da37db4d710f67cec4a22c1a52b852a7b8e8898a0b00040b76088617a9de5a`
+and the expected version label is `2.10.4-r6-r14` (the settings header shows `2.10.4-r6-r14 (55)`).
+
+Standalone PowerShell command to open the ScreenSaver settings screen on the approved TV (read-only
+navigation; opening settings may end the current dream session):
+
+```powershell
+Clear-Host
+$adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
+& $adb -s '192.168.0.38:5555' shell am start -n ca.thedavisons.screensaver/.MainActivity
+if ($LASTEXITCODE -ne 0) { throw 'ScreenSaver settings did not open.' }
+```
+
+Read-only diagnostic retrieval with automatic report saving, clipboard copy and green completion:
+
+```powershell
+Clear-Host
+& '.\tools\diagnostics\Get-ScreenSaverDiagnostics.ps1' -Tv '192.168.0.38:5555'
+```
+
+Recovery: the previous installed build **R6-R13 (54) Correction R2 `2.10.3-r6-r13`** is preserved as
+`working_files/candidates/R6_R13_CORRECTION_R2-20261222-105610/` (APK 25,334,631 bytes, SHA-256
+`61AA3CE11DB8674A44C2545575BE86B7738892772A44FB92A1A71759DC34BEE8`); earlier releases R6-R12 (53)
+and R6-R11 (52) are also retained. The original R6-R13 candidate and Correction R1 failed review and
+must not be installed. Rolling back would be a separately authorized downgrade with version-code,
+signing and data-compatibility checks. Never uninstall or clear application data as a routine upgrade
+or recovery step; keep APKs and signing material outside Git.
 

@@ -41,6 +41,8 @@ internal data class VideoRotationSnapshot(
     val sessionAvailable: Boolean = false, val sessionAttempts: Int? = null, val sessionDecoderReady: Int? = null,
     val sessionComplete: Int? = null, val sessionPartial: Int? = null, val sessionUnknown: Int? = null,
     val sessionFallback: Int? = null, val preparationReasons: Map<String, Int>? = null,
+    val reserveReady: Int? = null, val reservePreparing: Int? = null,
+    val substitutions: Int? = null, val relocations: Int? = null,
     val persistedStateAvailable: Boolean = false
 )
 
@@ -216,6 +218,13 @@ internal object RotationDiagnostics {
         rows["Session outcomes (this process)"] = if (v.sessionAvailable)
             "attempts ${v.sessionAttempts ?: 0} - decoder ready ${v.sessionDecoderReady ?: 0} - complete ${v.sessionComplete ?: 0} - partial ${v.sessionPartial ?: 0} - unknown source ${v.sessionUnknown ?: 0} - fallback repeats ${v.sessionFallback ?: 0}"
         else "Unavailable - session data is not retained"
+        rows["Prepared video reserve (session)"] = if (v.sessionAvailable)
+            "${v.reserveReady ?: 0} ready - ${v.reservePreparing ?: 0} preparing - capacity $VIDEO_RESERVE_AHEAD ahead"
+        else "Unavailable - session data is not retained"
+        rows["Prepared-video substitutions (session)"] =
+            if (v.sessionAvailable) (v.substitutions ?: 0).toString() else "Unavailable - session data is not retained"
+        rows["Relocated segments (session)"] =
+            if (v.sessionAvailable) (v.relocations ?: 0).toString() else "Unavailable - session data is not retained"
         rows["Video rotation updated"] = v.rotationUpdatedAt?.let { DiagnosticTime.format(it) } ?: "Unavailable"
         rows["Inventory last confirmed"] = v.inventoryAt?.let { DiagnosticTime.format(it) + " (" + age(now, it) + ")" } ?: "Unavailable"
         rows["How to read this"] = "Quarantine is library-keyed; deferral and cycle state are scope-keyed. Prior footage is the merged union of rotation-counted automatic presentations; forced, test and history playback are shown separately and do not enter rotation footage. Final measured source range is compared with that prior union. R6-R11 classified counters survive history expiry."
